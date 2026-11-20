@@ -253,6 +253,12 @@ def raw() -> str:
 # 失效条件是 db.write_count()：任何写库（含保存设置）都会让它 +1。
 _STATE: dict = {"version": -1, "keywords": [], "norm": [], "paths": [], "enabled": True}
 
+# 编译后的 SQL 粗筛谓词缓存。sql_clause 要拼 60+ 个 OR 项（长词 × 3 字段 +
+# 短词 × 3 GLOB × 3 边界 + 路径片段），一次剧集墙请求里 get_media_files_page
+# 会调两次、切视图还会再调；词表没变时结果完全一样，没必要反复拼字符串。
+# 键带 state version（库路径 + write_count），词表 / 开关一变自动失效。
+_CLAUSE_CACHE: dict[tuple, tuple[str, list]] = {}
+
 
 def _state() -> dict:
     # 键里必须带库路径：测试会反复切到临时库，只靠写计数会把上一个库的词表带过来。
@@ -405,8 +411,13 @@ def sql_clause(alias: str = "f") -> tuple[str, list]:
     """
     if not active():
         return "", []
-    kws = keywords()
-    paths = _state()["paths"]
+    state = _state()
+    cache_key = (alias, state["version"])
+    cached = _CLAUSE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached[0], list(cached[1])
+    kws = state["keywords"]
+    paths = state["paths"]
     fields = _sql_expressions(alias)
     parts: list[str] = []
     params: list[str] = []
@@ -434,8 +445,13 @@ def sql_clause(alias: str = "f") -> tuple[str, list]:
             parts.append(f"({wrapped} LIKE ? ESCAPE '\\')")
             params.append(f"%/{_escape_like(frag)}/%")
     if not parts:
-        return "", []
-    return "NOT (" + " OR ".join(parts) + ")", params
+        result = ("", [])
+    else:
+        result = ("NOT (" + " OR ".join(parts) + ")", params)
+    if len(_CLAUSE_CACHE) > 24:
+        _CLAUSE_CACHE.clear()
+    _CLAUSE_CACHE[cache_key] = result
+    return result[0], list(result[1])
 
 
 def status() -> dict:
@@ -446,5 +462,9 @@ def status() -> dict:
 
 
 def invalidate() -> None:
-    """丢弃词表快照，下一次判断重新读设置（测试与改设置后可用）。"""
+    """丢弃词表快照，下一次判断重新读设置（测试与改设置后可用）。
+
+    编译谓词缓存的键带 state version（含库路径），换库后不会命中旧库的语句，
+    这里不必整体清空；上限保护已在 :func:`sql_clause` 内。
+    """
     _STATE["version"] = None

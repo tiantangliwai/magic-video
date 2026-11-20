@@ -1124,27 +1124,32 @@ def cover_index(entries: list[tuple[str, str]] | None) -> tuple[dict, dict]:
     return exact, base
 
 
-def resolve_cover(title: str, entries: list[tuple[str, str]] | None = None) -> str:
+def resolve_cover(title: str, entries: list[tuple[str, str]] | None = None,
+                  index: tuple[dict, dict] | None = None) -> str:
     """把「展示标题」解析成本地封面文件名。
 
     抓取时的标题（导入清单 / media_files）与剧集墙卡片标题（树分组 label）可能带了
     不同的季标记或后缀，只按哈希查会漏。顺序：
     原哈希 → 去季标记哈希 → subjects 精确匹配 → subjects 去季精确 → subjects 包含匹配。
     条目默认是「本机已落库 + 随包资产」（见 :func:`all_cover_entries`）。
+
+    ``index`` 传入预编译的 ``(exact, base)``（见 :func:`cover_index`）：批量场景调用方
+    建一次索引供几百次解析复用，避免每张卡都重算全部 subjects 的归一化键。
     """
     entries = all_cover_entries() if entries is None else entries
-    return resolve_cover_many([("", [title])], entries).get("", "")
+    return resolve_cover_many([("", [title])], entries, index=index).get("", "")
 
 
 def resolve_cover_many(pairs: list[tuple[str, list[str]]],
-                       entries: list[tuple[str, str]] | None = None) -> dict[str, str]:
+                       entries: list[tuple[str, str]] | None = None,
+                       index: tuple[dict, dict] | None = None) -> dict[str, str]:
     """批量解析封面：``[(结果键, [候选标题…])]`` → ``{结果键: 封面文件名}``。
 
     剧集墙一次要解析近 200 张卡，逐张调用会把 subjects 索引重复构建 200 次；
     这里索引与「文件存在」检查都只做一次。
     """
     entries = all_cover_entries() if entries is None else entries
-    exact, base = cover_index(entries)
+    exact, base = index if index is not None else cover_index(entries)
     exists: dict[str, bool] = {}
 
     def ok(name: str) -> bool:

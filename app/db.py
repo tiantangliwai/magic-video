@@ -102,7 +102,10 @@ CREATE TABLE IF NOT EXISTS media_files (
     deleted_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_media_filename ON media_files(filename);
+CREATE INDEX IF NOT EXISTS ix_media_filename_nocase ON media_files(filename COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS ix_media_subject ON media_files(subject_id);
+CREATE INDEX IF NOT EXISTS ix_media_dir ON media_files(dir_id);
+CREATE INDEX IF NOT EXISTS ix_media_title_cn ON media_files(title_cn);
 
 CREATE TABLE IF NOT EXISTS watched_list (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,

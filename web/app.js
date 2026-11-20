@@ -899,9 +899,9 @@ async function loadFileList() {
     treeState.data = null;
     const covers = data.covers || {};
     const titles = Object.keys(covers);
-    // 只把已缓存的封面转成 data URI，绝不在这里触发后台抓取任务
-    if (titles.length) data.covers = await coverUris(titles);
-    if (count) count.textContent = `${num(data.total)} 部作品 · 已有封面 ${Object.keys(data.covers || {}).length} 张`;
+    // 封面 data URI 的 await 放到 paint 占位之后：旧代码在 paint 之前就 await
+    // coverUris，首屏仍要等全部封面转换完才有画面，两段式渲染形同虚设。
+    if (count) count.textContent = `${num(data.total)} 部作品 · 已有封面 ${titles.length} 张`;
     if (pager) pager.innerHTML = `<span>封面墙 · <b>${num(data.shown || data.total)}</b> 部作品（一次最多 300 张卡片）</span>
       <button class="btn btn-sm" data-action="file-flat">切回平铺列表</button>`;
     if (summary) summary.textContent = '每部作品一张封面卡片，只显示一个作品名；点「查看分集」带搜索词进入剧集展示';
@@ -914,7 +914,11 @@ async function loadFileList() {
         : empty('还没有作品卡片', '先扫描目录；封面可在「后台进程」页抓取');
     };
     paint({});
-    if (titles.length) paint(await coverUris(titles));
+    if (titles.length) {
+      // data.covers 存回 data URI：repaintFileList / 单卡刷新共用这份缓存
+      data.covers = await coverUris(titles);
+      paint(data.covers);
+    }
     fileListCache = { mode, data };
     return;
   }
@@ -1917,21 +1921,28 @@ async function loadPosterWall() {
       source: posterState.source, match_state: posterState.match_state });
     posterState.cards = data.cards || [];
     posterState.seasonCards = data.season_cards || [];
-    posterState.covers = data.covers || {};
+    // data.covers 是「标题→封面文件名」，不能直接当 img src。先渲染整墙占位，
+    // 不再等 get_work_meta + coverUris 两轮 await 全部结束才出画面（旧做法整墙空白像卡死）。
+    posterState.covers = {};
     posterState.status = data.cover_status || {};
-    // 作品标注（评分/标签）一次取齐，卡片渲染时直接读，避免每张卡一次调用
-    const keys = [...new Set((posterState.cards || []).map(c => c.work_key).filter(Boolean))];
-    if (keys.length) {
-      try {
-        const meta = await call('get_work_meta', keys.slice(0, 500));
-        posterState.metas = (meta && meta.items) || {};
-      } catch (e) { posterState.metas = {}; }
-    }
-    // 有缓存的封面用 data URI 补齐（后端一次性返回，避免 file:// 跨域）
-    const titles = Object.keys(posterState.covers);
-    if (titles.length) posterState.covers = await coverUris(titles);
     renderPosterCards();
     renderCoverStatus();
+    // 作品标注 + 封面 data URI 并行补齐，到位后只重绘一次。
+    const keys = [...new Set((posterState.cards || []).map(c => c.work_key).filter(Boolean))];
+    const titles = Object.keys(data.covers || {});
+    const jobs = [];
+    if (keys.length) {
+      jobs.push(call('get_work_meta', keys.slice(0, 500)).then(meta => {
+        posterState.metas = (meta && meta.items) || {};
+      }).catch(() => {}));
+    }
+    if (titles.length) {
+      jobs.push(coverUris(titles).then(got => { posterState.covers = got; }).catch(() => {}));
+    }
+    if (jobs.length) {
+      await Promise.all(jobs);
+      renderPosterCards();
+    }
   } catch (err) {
     const box = document.getElementById('posterGrid');
     if (box) box.innerHTML = empty('剧集墙加载失败', String(err && err.message || err));

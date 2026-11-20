@@ -1,6 +1,7 @@
 """pywebview 的 js_api：前端与本地数据之间的唯一桥梁。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -71,6 +72,75 @@ _COVER_URI_CACHE: dict[str, tuple[int, int, str]] = {}
 # WAL 的 mtime/size 变化，签名一变缓存自动作废，所以看到的数据永远不是旧的。
 _MEDIA_CACHE_TTL = 20.0
 _MEDIA_CACHE: dict[tuple, tuple[float, dict]] = {}
+
+# 跨进程磁盘缓存：进程内 _MEDIA_CACHE 一重启就空，导致「首次点开剧集墙/媒体库很慢」。
+# 指纹必须覆盖所有会改变卡片/树输出的因素（见 _view_fingerprint），缺一项就会在
+# 封面设定 / 黑名单 / 改名后继续展示旧数据。缓存文件放在数据目录，绝不写安装目录。
+_VIEW_CACHE_DIR = "view-cache"
+_VIEW_CACHE_VERSION = 1
+_VIEW_CACHE_MAX = 12          # 每个视图最多留几份指纹快照，防止长期运行堆积
+
+
+def _view_fingerprint() -> tuple:
+    """影响「墙 / 树」输出的全部数据指纹，跨进程稳定（不含 write_count / mtime）。"""
+    media = _data_fingerprint()  # 行数、最大 id、名称总长、软删、看过列表统计
+    # 用户手改的作品名：只改 settings 里的 JSON，不改 media_files，必须单独算进去
+    labels = db.get_setting(_WORK_LABELS_KEY, "") or ""
+    # 黑名单词表 / 开关 / 路径：变化会改变过滤结果
+    ban = (str(db.get_setting("blacklist_enabled", "") or ""),
+           str(db.get_setting("video_blacklist", "") or ""),
+           str(db.get_setting("video_blacklist_paths", "") or ""))
+    # 展示标题偏好：COLLATE / display_title 表达式随之变化
+    pref = str(db.get_setting("title_lang_pref", "") or "")
+    # 封面：本机缓存目录的文件名集合 + subjects 里的封面记录条数。
+    # 设定/清除单张封面只动这两处，必须让墙缓存失效，否则「设了封面不显示」。
+    try:
+        cover_names = tuple(sorted(p.name for p in config.COVER_DIR.glob("*.jpg"))) \
+            if config.COVER_DIR.is_dir() else ()
+    except OSError:
+        cover_names = ()
+    try:
+        cover_rows = db.scalar("SELECT COUNT(*) FROM subjects WHERE cover_local IS NOT NULL "
+                               "AND cover_local <> ''") or 0
+    except Exception:
+        cover_rows = 0
+    # 「清除封面」的墓碑：只改 settings 里的 JSON，不删文件；不清算进去会复活封面
+    cleared = str(db.get_setting(covers._CLEARED_KEY, "") or "")
+    return (media, str(labels), ban, pref, cover_names, cover_rows, cleared)
+
+
+def _view_cache_path(view: str, fingerprint: tuple) -> Path:
+    raw = json.dumps([_VIEW_CACHE_VERSION, __version__, view, fingerprint],
+                     sort_keys=True, ensure_ascii=False, default=str)
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()
+    return Path(config.DATA_DIR) / _VIEW_CACHE_DIR / f"{view}-{digest}.json"
+
+
+def _view_cache_get(view: str, fingerprint: tuple) -> dict | None:
+    path = _view_cache_path(view, fingerprint)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _view_cache_put(view: str, fingerprint: tuple, value: dict) -> None:
+    try:
+        folder = Path(config.DATA_DIR) / _VIEW_CACHE_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        path = _view_cache_path(view, fingerprint)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+        kept = sorted(folder.glob(f"{view}-*.json"), key=lambda p: p.stat().st_mtime)
+        for stale in kept[:-_VIEW_CACHE_MAX]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    except (OSError, ValueError, TypeError):
+        pass   # 缓存写失败绝不影响功能，下次重新算即可
 
 
 def _session_ms_and_estimate(row: dict) -> tuple[int, bool]:
@@ -1377,11 +1447,15 @@ class Api:
         结果按「选项 + 数据库签名」缓存：来回切视图不再重算分组（实测省 0.3~0.5s）。
         """
         opt = options or {}
-        cache_key = ("tree", json.dumps(opt, sort_keys=True, ensure_ascii=False),
-                     _db_signature())
+        opt_json = json.dumps(opt, sort_keys=True, ensure_ascii=False)
+        cache_key = ("tree", opt_json, _db_signature())
         cached = _cache_get(cache_key)
         if cached is not None:
             return cached
+        view_fp = (opt_json, _view_fingerprint())
+        disk = _view_cache_get("tree", view_fp)
+        if disk is not None:
+            return _cache_put(cache_key, disk)
         where, params = self._media_filters(opt)
         rows = db.rows(
             "SELECT f.id, f.dir_id, f.path, f.filename, f.size, f.title_raw, "
@@ -1401,12 +1475,14 @@ class Api:
         groups = self._prune_blacklisted_groups(tree.get("groups") or [])
         if len(groups) != len(tree.get("groups") or []):
             tree = {**tree, "groups": groups}
-        return _cache_put(cache_key, {
+        result = {
             "ok": True, **tree,
             "total_all": int(db.scalar("SELECT COUNT(*) FROM media_files") or 0),
             "matched": self._matched_count(),
             "directories": directories,
-        })
+        }
+        _view_cache_put("tree", view_fp, result)
+        return _cache_put(cache_key, result)
 
     @staticmethod
     def _prune_blacklisted_groups(groups: list[dict]) -> list[dict]:
@@ -1911,11 +1987,16 @@ class Api:
         原本要 1.1 秒，切一次视图就重算一遍是「打开剧集墙很慢」的主因。
         """
         opt = options or {}
-        cache_key = ("wall", json.dumps(opt, sort_keys=True, ensure_ascii=False),
-                     _db_signature())
+        opt_json = json.dumps(opt, sort_keys=True, ensure_ascii=False)
+        cache_key = ("wall", opt_json, _db_signature())
+        # 指纹附带视图选项：不同 keyword / source / match_state 的结果不同，不能共用一份
+        view_fp = (opt_json, _view_fingerprint())
         cached = _cache_get(cache_key)
         if cached is not None:
             return cached
+        disk = _view_cache_get("wall", view_fp)
+        if disk is not None:
+            return _cache_put(cache_key, disk)
         source = str(opt.get("source") or "all").strip().lower()
         if source not in ("all", "local", "watched"):
             source = "all"
@@ -2070,13 +2151,15 @@ class Api:
         cards = cards[:max_cards]
         season_total = len(season_cards)
         season_cards = season_cards[:max_cards]
-        return _cache_put(cache_key, {
+        result = {
             "ok": True, "cards": cards, "total": total, "shown": len(cards),
             # 按季展开的卡片（P2-2）：前端「按季 / 按作品」切换用，默认展示 cards
             "season_cards": season_cards, "season_total": season_total,
             "covers": resolved,
             "cover_status": covers.status(),
-        })
+        }
+        _view_cache_put("wall", view_fp, result)
+        return _cache_put(cache_key, result)
 
     # ---- 统计 / 日历 / 标签 / 多版本（P2-1 ~ P2-4） ------------------------
     def get_watch_stats(self, days: int = 30) -> dict:
@@ -2550,8 +2633,11 @@ class Api:
         import mimetypes
         out: dict[str, str] = {}
         entries = covers.all_cover_entries()   # 一次查库 + 读随包资产索引，避免每张卡片一次 SQL
+        # 封面索引只建一次：旧实现每张卡调 resolve_cover → 内部重算全部 subjects 的
+        # 归一化键，400 张卡 = 400 次 O(封面条目) 重建，是首屏封面阶段的放大项。
+        index = covers.cover_index(entries)
         for title in (titles or [])[:400]:
-            name = covers.resolve_cover(str(title), entries)
+            name = covers.resolve_cover(str(title), entries, index=index)
             if not name:
                 continue
             path = config.COVER_DIR / name

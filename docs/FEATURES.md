@@ -2146,3 +2146,50 @@ Magic Video 边界的弹框……我希望可以一边操作当前应用，一�
 - `web/app.js`：`save-settings` 分支检查 `r.settings_error` 后失败即 return；设置页 tip 文案。
 - `tests/test_obsidian.py`：新增 3 例（自动建目录 / 失败透传不覆盖 / 前端契约），
   增量 **591/591** 全绿，compileall + node --check 通过。
+
+## 60. 剧集墙 / 媒体库首次加载提速（2026-11-20）
+
+### 60-A 场景
+点开剧集墙或媒体库要等 1 秒以上才有画面，重启后第一次尤其慢；诊断发现是冷缓存下
+「全表 2105 行 → 建树 → 看过的列表 138×变体×全表匹配 → 封面解析 → data URI 转换」
+整条串行管线，加上前端两轮 await 全部结束才渲染。
+
+### 60-B 设计
+- **两段式渲染**：拿到墙数据先画占位卡片，再并行取作品标注（`get_work_meta`）与封面
+  data URI（`cover_data_uris`），到位后只重绘一次；媒体库卡片墙的 `paint({})` 提前到
+  cover await 之前。首屏立刻有画面，不再空白等待。
+- **封面索引复用**：`cover_data_uris` 一次 `cover_index(entries)` 传给每张
+  `resolve_cover(index=...)`，消掉逐卡重建 subjects 归一化键（旧版 400 张 = 400 次）。
+  `resolve_cover_many` 同样支持预编译索引入参，不传时行为不变。
+- **磁盘缓存热启动**：`get_poster_wall` / `get_media_tree` 结果按「数据指纹 + 视图选项」
+  落盘到数据目录 `view-cache/`，进程重启后首次点开直接命中。指纹 `_view_fingerprint()`
+  覆盖：媒体/看过列表统计、手改作品名、黑名单词表/开关/路径、标题偏好、封面文件名集合、
+  subjects 封面记录数、清除封面墓碑——任一变化即失效，杜绝「设了封面却显示旧图」。
+  每视图最多留 12 份，原子写（临时文件 + os.replace），写失败静默降级不影响功能。
+- **黑名单谓词编译缓存**：`sql_clause` 按词表快照版本缓存编译结果，同一次请求 /
+  切视图不再重复拼 60+ 个 OR 项。实测长词拼接方案无收益（34.95ms vs 34.88ms），
+  故**保持 SQL 结构与参数数量完全不变**，零语义风险。
+- **索引补齐**：`media_files(filename COLLATE NOCASE)` / `(dir_id)` / `(title_cn)` 三个索引，
+  `ORDER BY filename COLLATE NOCASE` 不再建临时 B 树。`CREATE INDEX IF NOT EXISTS`
+  幂等，老库首次启动自动补。
+
+### 60-C 验收标准
+| # | 验收标准 |
+|---|---|
+| 60-C1 | 首屏先出占位卡片，封面/标注异步补齐，不再长时间空白 |
+| 60-C2 | 400 张封面只建一次封面索引 |
+| 60-C3 | 重启后首次点开命中磁盘缓存；改封面 / 黑名单 / 作品名 / 清除封面后缓存失效 |
+| 60-C4 | 黑名单词表不变时谓词只编译一次；SQL 参数数量与旧版一致 |
+| 60-C5 | NOCASE 排序命中索引，无 TEMP B-TREE |
+| 60-C6 | 既有行为零回归：219→635 个相关用例全绿 |
+
+### 60-D 实现位置
+- `web/app.js`：`loadPosterWall` 两段式 + Promise.all；媒体库 cards 分支 paint 前置。
+- `app/covers.py`：`resolve_cover` / `resolve_cover_many` 加 `index=` 可选入参。
+- `app/api.py`：`_view_fingerprint` / `_view_cache_path` / `_view_cache_get` / `_view_cache_put`；
+  墙与树两处接入；`cover_data_uris` 复用索引。
+- `app/blacklist.py`：`_CLAUSE_CACHE` 编译缓存，键带 state version。
+- `app/db.py`：三个新索引。
+- `tests/test_load_performance.py`：14 例（两段式 / 索引复用 / 磁盘缓存 / 谓词缓存 / schema）。
+- 真库只读基准（临时目录写缓存）：冷路径 674ms（含计算+写盘），磁盘命中 104ms，
+  两端卡片标题一致。增量 **635/635** 全绿，compileall + node --check 通过。

@@ -115,6 +115,7 @@ Magic Video 是**纯本地**的播放历史与断点续播工具：pywebview 原
 
 | 80 | **设置 / 扫描目录 / 导入列表是独立原生窗口（不是 HTML 覆盖层）**：能拖动、能拖出主窗口边界、与主窗口并行操作。新建 `app/panels.py` 预建三个 hidden 窗口（原生标题栏，标题纯中文**不含 `Magic Video`**以免 `find_main_window` / 单实例误伤），每窗口独立 `Api` 实例并 attach 自己（文件对话框父窗口正确）；点原生 X 只 hide 不销毁（closing 返回 False 拦截），`close_all()` 置 shut down 标志后真正 destroy，主窗口 closing/退出兜底联动。前端 `index.html?panel=settings|scan|import` 进入 panel 模式：只渲染一个视图、隐藏侧栏/顶栏/播放舞台、顶部轻量关闭条，主窗口 `switchView` 对这三者改为 `call('open_panel')` 开窗；panel 内 Esc / 关闭按钮走 `close_panel`。真机冒烟确认三窗口渲染成功（settings 写 #settingsPane、scan/import 写 #content） | 用户要求（2026-11-20「扫描目录和导入列表也做成弹框……可以移动且可以独立拉出边界，一边操作当前应用一边改设置」） |
 | 81 | **设置页修改 Obsidian vault 路径必须真正生效**：路径可以是尚不存在的新目录，`obsidian.set_options(..., create=True)` 自动创建；建不出来（例如路径被文件占用）要把错误通过 `save_settings` 的 `settings_error` 回传，前端 toast 明确原因并保留用户已填内容，绝不重开浮层读回旧值造成「保存后又变回去」 | 用户反馈（2026-11-20「obsidian的路径我修改成G:\magic video\docs\知识积累后保存就变回原样了」） |
+| 82 | **剧集墙 / 媒体库首屏提速五件套**：① 前端两段式（先画占位，再并行取标注+封面）；② `cover_data_uris` 一次 `cover_index` 复用给全部卡；③ 墙/树结果按数据指纹+选项落盘 `view-cache/`，重启可热启动，指纹必须覆盖封面文件名集合/清除墓碑/黑名单/作品名/标题偏好否则会显示旧图；④ `sql_clause` 编译缓存（SQL 结构不变，实测长词拼接无收益故不采用）；⑤ media_files 三个索引让 NOCASE 排序不建临时 B 树。磁盘缓存写到**数据目录**不是安装目录，原子写+失败静默降级 | 用户反馈（2026-11-20「剧集墙和媒体库首次加载的时候非常慢」） |
 
 ---
 
