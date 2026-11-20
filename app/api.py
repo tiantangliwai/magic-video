@@ -2434,11 +2434,20 @@ class Api:
                 autostart.enable()
             else:
                 autostart.disable()
+        # vault 路径允许指向尚不存在的新目录（用户换盘符 / 新建笔记库），但要建不出来
+        # 必须把原因带回去，不能静默失败让设置页重开后又显示旧路径。
+        settings_error = ""
         if "obsidian_vault" in (data or {}):
-            obsidian.set_options(vault=str(data["obsidian_vault"]).strip())
+            vault_result = obsidian.set_options(
+                vault=str(data["obsidian_vault"]).strip(), create=True)
+            if not vault_result.get("ok"):
+                settings_error = str(vault_result.get("error") or "Obsidian vault 路径保存失败")
         if "daemon_auto_start" in (data or {}):
             self._apply_daemon_auto_start()
-        return self.get_settings()
+        result = self.get_settings()
+        if settings_error:
+            result["settings_error"] = settings_error
+        return result
 
     # ---------- Everything 快速检索 ----------
     def everything_capabilities(self) -> dict:

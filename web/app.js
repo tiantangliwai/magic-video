@@ -1662,6 +1662,7 @@ async function renderSettings() {
         <div class="field"><label>Obsidian vault 路径</label>
           <input class="input" id="set-obsidian_vault" value="${esc(o.configured_vault || o.auto_detected_vault || '')}" placeholder="例如 C:\\Users\\...\\Obsidian Vault">
           <div class="tip">检测到 ${num((o.vaults || []).length)} 个 vault；多个时不会自动猜，请在此明确指定。
+            填一个新目录也可以，保存时会自动创建；创建不了会提示原因，已填内容不会丢。
             ${(o.vaults || []).map(v => `<br>· ${esc(v.path)}${v.open ? '（当前打开）' : ''}${v.exists ? '' : '（不存在）'}`).join('')}</div></div>
         <div class="field"><label>笔记文件夹（vault 内相对路径）</label>
           <input class="input" id="set-obsidian_folder" value="${esc(o.folder || 'Magic Video')}">
@@ -3050,7 +3051,12 @@ async function handleAction(action, btn) {
       if (negEl) data.online_negative_ttl_sec = String(Math.max(1, Number(negEl.value) || 6) * 3600);
       // 所有开关（含 daemon_auto_start / autostart / embed_player）由 data-setting 统一收集
       document.querySelectorAll('[data-setting]').forEach(el => { data[el.dataset.setting] = el.dataset.value; });
-      await call('save_settings', data);
+      const r = await call('save_settings', data);
+      if (r && r.settings_error) {
+        // 写入失败时保留用户刚输入的值，绝不重开浮层读回旧路径（看起来像「保存后又变回去了」）
+        toast('设置未保存：' + r.settings_error, false);
+        return;
+      }
       if (panelMode) {
         // 独立设置窗口：浮层就是本窗口的全部内容，保存后重开（重新读回最新值），
         // 绝不 closeSettingsDialog——那会把本窗口唯一的内容藏起来变成空白。

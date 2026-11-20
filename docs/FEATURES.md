@@ -2115,3 +2115,34 @@ Magic Video 边界的弹框……我希望可以一边操作当前应用，一�
 - 真机冒烟：三个 hidden 窗口在 edgechromium 下全部建成并渲染成功（settings 写 `#settingsPane`
   14700 字符、scan 写 `#content` 8561、import 1775，panel-mode 与工具条均在）。
 - 门禁：`compileall` + `node --check` + `test_docs` 通过；增量 **623/623** 全绿。
+
+## 59. Obsidian vault 路径保存不再静默回退（2026-11-20）
+
+### 59-A 场景
+用户把「Obsidian vault 路径」改成 `G:\magic video\docs\知识积累`（新盘符上尚未建这个目录）后点保存，
+设置页重开又显示旧路径 `D:\project\magic video\docs\知识积累`，且没有任何失败提示。
+
+### 59-B 设计
+- **根因**：`obsidian.set_options()` 对不存在的 vault 目录直接返回 `{"ok": False}`；
+  `Api.save_settings()` 忽略返回值仍返回 `get_settings()`，前端照常 toast「设置已保存」并重开浮层，
+  读回的仍是旧值——用户看到的就是「保存后变回原样」。
+- `set_options(..., create=True)`：只有设置页显式要求时才 `mkdir(parents=True, exist_ok=True)`
+  创建目标目录；CLI / 同步等默认调用方仍严格校验不存在的路径，行为不变。
+- `save_settings()` 把创建失败原因放进返回值的 `settings_error`；前端检查后 toast 明确错误并
+  **保留输入框内容**（提前 return，不重开浮层覆盖用户刚填的路径）。
+- 设置页 tip 明示「填一个新目录也可以，保存时会自动创建；创建不了会提示原因」。
+
+### 59-C 验收标准
+| # | 验收标准 |
+|---|---|
+| 59-C1 | 填写尚不存在的 vault 路径并保存，目录被创建、设置真落库、界面显示新路径 |
+| 59-C2 | 路径被文件占用等无法创建时，明确提示失败原因，旧路径不被覆盖 |
+| 59-C3 | 前端保存失败时不重开浮层、不把用户输入重置成旧值 |
+| 59-C4 | 未传 `create=True` 的既有调用方仍拒绝不存在的 vault 路径 |
+
+### 59-D 实现位置
+- `app/obsidian.py`：`set_options(..., *, create=False)`，创建失败返回明确错误。
+- `app/api.py`：`save_settings()` 传 `create=True` 并透传 `settings_error`（daemon 自启动逻辑不受影响）。
+- `web/app.js`：`save-settings` 分支检查 `r.settings_error` 后失败即 return；设置页 tip 文案。
+- `tests/test_obsidian.py`：新增 3 例（自动建目录 / 失败透传不覆盖 / 前端契约），
+  增量 **591/591** 全绿，compileall + node --check 通过。

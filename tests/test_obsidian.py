@@ -104,6 +104,22 @@ class VaultDetectionTests(ObsidianTestCase):
         self.assertEqual(db.get_setting("obsidian_folder"), "Notes")
         self.assertTrue(obsidian.auto_sync_enabled())
 
+    def test_set_options_can_create_missing_vault_and_reports_failure(self):
+        target = self.tmp / "新位置" / "docs" / "知识积累"
+        self.assertFalse(target.exists())
+        # 默认仍严格校验；只有设置页显式要求才创建目录
+        self.assertFalse(obsidian.set_options(vault=str(target))["ok"])
+        r = obsidian.set_options(vault=str(target), create=True)
+        self.assertTrue(r["ok"], r.get("error"))
+        self.assertTrue(target.is_dir())
+        self.assertEqual(db.get_setting("obsidian_vault"), str(target))
+        blocker = self.tmp / "blocker.txt"
+        blocker.write_text("x", encoding="utf-8")
+        bad = obsidian.set_options(vault=str(blocker / "child"), create=True)
+        self.assertFalse(bad["ok"])
+        self.assertIn("无法创建", bad["error"])
+        self.assertEqual(db.get_setting("obsidian_vault"), str(target))
+
 
 class SyncSafetyTests(ObsidianTestCase):
     def test_first_sync_creates_all_notes_with_frontmatter_and_marker(self):
@@ -268,6 +284,29 @@ class ApiBridgeTests(ObsidianTestCase):
         self.assertEqual(db.get_setting("obsidian_folder"), "My Notes")
         api.save_settings({"obsidian_folder": "../evil"})
         self.assertEqual(db.get_setting("obsidian_folder"), "My Notes")
+
+    def test_save_settings_creates_new_vault_and_surfaces_error(self):
+        """设置页填一个新盘符路径要真能生效；建不出来必须回报，不能假装已保存。"""
+        from app.api import Api
+        api = Api()
+        target = self.tmp / "新盘" / "docs" / "知识积累"
+        r = api.save_settings({"obsidian_vault": str(target)})
+        self.assertNotIn("settings_error", r, r.get("settings_error"))
+        self.assertTrue(target.is_dir())
+        self.assertEqual(db.get_setting("obsidian_vault"), str(target))
+        blocker = self.tmp / "blocker.txt"
+        blocker.write_text("x", encoding="utf-8")
+        r = api.save_settings({"obsidian_vault": str(blocker / "child")})
+        self.assertIn("settings_error", r)
+        self.assertIn("无法创建", r["settings_error"])
+        self.assertEqual(db.get_setting("obsidian_vault"), str(target))
+
+    def test_frontend_reports_settings_error_without_resetting_input(self):
+        src = Path(__file__).resolve().parents[1] / "web" / "app.js"
+        text = src.read_text(encoding="utf-8")
+        self.assertIn("r.settings_error", text)
+        self.assertIn("设置未保存：", text)
+        self.assertIn("保存时会自动创建", text)
 
 
 if __name__ == "__main__":

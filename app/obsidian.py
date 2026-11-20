@@ -158,12 +158,25 @@ def resolve_vault(explicit: str | Path | None = None, *, folder: str | None = No
 
 
 def set_options(vault: str | None = None, folder: str | None = None,
-                auto_sync: bool | int | str | None = None) -> dict:
+                auto_sync: bool | int | str | None = None,
+                *, create: bool = False) -> dict:
+    """写入 vault / 文件夹 / 自动同步设置。
+
+    ``create=True`` 时，vault 路径不存在就自动建目录（设置页填的新盘符 / 新位置）；
+    创建失败要明确回报错误，绝不能静默忽略让界面读回旧值。
+    """
     db.init_db()
     if vault is not None and str(vault).strip():
         p = Path(str(vault).strip()).expanduser()
         if not p.is_dir():
-            return {"ok": False, "error": f"vault 不存在：{p}"}
+            if not create:
+                return {"ok": False, "error": f"vault 不存在：{p}"}
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                return {"ok": False, "error": f"无法创建 vault 目录 {p}：{exc}"}
+            if not p.is_dir():
+                return {"ok": False, "error": f"vault 路径不是目录：{p}"}
         db.set_setting("obsidian_vault", str(p))
     if folder is not None and str(folder).strip():
         try:
