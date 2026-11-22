@@ -2248,3 +2248,22 @@ WebView，渲染线程被 JSON 解析 + 356 个大图解码占满。卡片实际
   两个下拉的值互相同步，设置页里的原下拉也保留。
 - 测试：`test_poster_watched.py` 新增前端契约（两处下拉存在 + change 处理器即时应用并单键持久化）。
   增量 **553/553** 全绿，node --check 通过。**需重启应用生效**。
+
+## 64. 一键快进 1 分 25 秒（2026-11-22）
+
+用户要求「加一个功能可以一键快进 1 分 25 秒」。两套播放控制条（顶栏常驻 + 内嵌舞台）
+各加一个 ⏩ 按钮，点一下从当前位置精确跳到 85 秒后。
+
+- **为什么不用快捷键**：PotPlayer 方向键快进步进不固定、还会被用户在 F5 里自定义，
+  做不了「精确 85 秒」。复用已有的 `potplayer.seek_current()`（WM_USER / `POT_SET_CURRENT_TIME
+  = 0x5005`，毫秒绝对定位），只需补 API 层和 UI。
+- `Api.player_fast_forward(seconds=85)`：`read_status()` 取 `position_ms` / `duration_ms`
+  → `target = position + seconds*1000` → 按片尾钳制（时长为 0 表示未知，不设上限）
+  → `seek_current(target)`。秒数白名单 1~3600，非法值 / 播放器未运行 / seek 失败都返回
+  明确 `error`；已到片尾返回 `at_end=True` 且不再下发 seek。
+- 快进只改播放位置，**不写 watch_progress / watch_sessions**，断点与历史照常由守护进程记录。
+- 前端 `playerFastForward()` toast 显示实际跳过的时长与新位置；复用 `updatePlayerChip()`。
+- 测试：`tests/test_player_controls.py` 新增 8 例（精确 85 秒 / 默认值 / 片尾钳制 /
+  时长未知 / 已到片尾 / 无播放器 / seek 失败 / 非法秒数），静态契约锁住两套控制条按钮与
+  JS action。全部 Win32 调用 mock，绝不启动真实播放器。
+  **需重启应用生效**。

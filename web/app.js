@@ -537,6 +537,16 @@ async function playerAdjacent(direction) {
   await playSmart('id', r.file_id, true);
 }
 
+// 一键快进 1 分 25 秒：后端读当前位置 + 绝对 seek，不受倍速/自定义键位影响。
+async function playerFastForward() {
+  const r = await call('player_fast_forward', 85);
+  if (!r.ok) { toast(r.error || '快进失败', false); return r; }
+  toast(r.at_end ? '已经到片尾了'
+    : `已快进 ${fmtMs(r.delta_ms)}（当前 ${fmtMs(r.target_ms)}）`, !r.at_end);
+  updatePlayerChip();
+  return r;
+}
+
 async function setPlayerSpeed(value) {
   const r = await call('player_speed', Number(value));
   if (!r.ok) { toast(r.error || '倍速设置失败', false); return; }
@@ -2761,6 +2771,7 @@ async function handleAction(action, btn) {
     case 'player-stop': await playerControl('stop'); return;
     case 'player-prev': await playerAdjacent('prev'); return;
     case 'player-next': await playerAdjacent('next'); return;
+    case 'player-fast-forward': await playerFastForward(); return;
     case 'player-fullscreen': toggleStageZoom(); return;
     case 'toggle-theme': {
       const next = currentTheme === 'dark' ? 'light' : 'dark';

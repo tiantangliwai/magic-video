@@ -181,6 +181,76 @@ class PlayerApiTests(IsolatedDbTestCase):
             self.assertFalse(api.player_speed("fast")["ok"])
         self.assertEqual(apply.call_count, 2)
 
+    def test_fast_forward_jumps_exactly_85_seconds(self):
+        api = Api()
+        with mock.patch.object(potplayer, "read_status", return_value={
+                "available": True, "position_ms": 10_000, "duration_ms": 600_000}), \
+             mock.patch.object(potplayer, "seek_current", return_value=True) as seek:
+            result = api.player_fast_forward(85)
+        self.assertTrue(result["ok"], result)
+        seek.assert_called_once_with(95_000)          # 绝对毫秒位置，一次到位
+        self.assertEqual(result["delta_ms"], 85_000)
+        self.assertFalse(result["at_end"])
+
+    def test_fast_forward_defaults_to_85_seconds(self):
+        with mock.patch.object(potplayer, "read_status", return_value={
+                "available": True, "position_ms": 0, "duration_ms": 600_000}), \
+             mock.patch.object(potplayer, "seek_current", return_value=True) as seek:
+            result = Api().player_fast_forward()
+        self.assertTrue(result["ok"], result)
+        seek.assert_called_once_with(85_000)          # 1 分 25 秒
+
+    def test_fast_forward_clamps_to_duration(self):
+        with mock.patch.object(potplayer, "read_status", return_value={
+                "available": True, "position_ms": 599_000, "duration_ms": 600_000}), \
+             mock.patch.object(potplayer, "seek_current", return_value=True) as seek:
+            result = Api().player_fast_forward(85)
+        self.assertTrue(result["ok"], result)
+        seek.assert_called_once_with(600_000)         # 不能 seek 过片尾
+        self.assertEqual(result["delta_ms"], 1_000)
+
+    def test_fast_forward_unknown_duration_is_not_clamped(self):
+        with mock.patch.object(potplayer, "read_status", return_value={
+                "available": True, "position_ms": 10_000, "duration_ms": 0}), \
+             mock.patch.object(potplayer, "seek_current", return_value=True) as seek:
+            result = Api().player_fast_forward(85)
+        self.assertTrue(result["ok"], result)
+        seek.assert_called_once_with(95_000)
+
+    def test_fast_forward_at_end_does_not_seek(self):
+        with mock.patch.object(potplayer, "read_status", return_value={
+                "available": True, "position_ms": 600_000, "duration_ms": 600_000}), \
+             mock.patch.object(potplayer, "seek_current") as seek:
+            result = Api().player_fast_forward(85)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["at_end"])
+        self.assertEqual(result["delta_ms"], 0)
+        seek.assert_not_called()
+
+    def test_fast_forward_without_player_is_error(self):
+        with mock.patch.object(potplayer, "read_status", return_value={
+                "available": False, "reason": "PotPlayer 未运行"}), \
+             mock.patch.object(potplayer, "seek_current") as seek:
+            result = Api().player_fast_forward(85)
+        self.assertFalse(result["ok"])
+        self.assertIn("未运行", result["error"])
+        seek.assert_not_called()
+
+    def test_fast_forward_reports_seek_failure(self):
+        with mock.patch.object(potplayer, "read_status", return_value={
+                "available": True, "position_ms": 1_000, "duration_ms": 600_000}), \
+             mock.patch.object(potplayer, "seek_current", return_value=False):
+            result = Api().player_fast_forward(85)
+        self.assertFalse(result["ok"])
+        self.assertIn("找不到播放器窗口", result["error"])
+
+    def test_fast_forward_rejects_invalid_seconds(self):
+        with mock.patch.object(potplayer, "seek_current") as seek:
+            self.assertFalse(Api().player_fast_forward("abc")["ok"])
+            self.assertFalse(Api().player_fast_forward(0)["ok"])
+            self.assertFalse(Api().player_fast_forward(99999)["ok"])
+        seek.assert_not_called()
+
     def test_bindings_payload_exposes_only_control_settings(self):
         payload = Api().player_bindings()
         self.assertTrue(payload["ok"])
@@ -223,7 +293,7 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_all_control_buttons_exist(self):
         for action in ("player-play-pause", "player-stop", "player-prev",
-                       "player-next", "player-fullscreen"):
+                       "player-next", "player-fast-forward", "player-fullscreen"):
             self.assertIn(f'data-action="{action}"', self.html, action)
 
     def test_speed_dropdown_has_required_presets(self):
@@ -251,9 +321,11 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_js_wires_controls_and_settings(self):
         for needle in ("function playerControl(", "function playerAdjacent(",
-                       "function setPlayerSpeed(", "function toggleStageZoom(",
-                       "case 'player-play-pause'", "case 'player-fullscreen'",
-                       "el.id === 'playerSpeed'", "'pot_key_faster'", "'pot_speed_step'"):
+                       "function playerFastForward(", "function setPlayerSpeed(",
+                       "function toggleStageZoom(", "case 'player-play-pause'",
+                       "case 'player-fast-forward'", "case 'player-fullscreen'",
+                       "call('player_fast_forward', 85)", "el.id === 'playerSpeed'",
+                       "'pot_key_faster'", "'pot_speed_step'"):
             self.assertIn(needle, self.js, needle)
 
 

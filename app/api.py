@@ -2996,6 +2996,37 @@ class Api:
             return {"ok": False, "error": "只支持 1.0 / 1.25 / 1.5 / 2.0 倍速"}
         return potplayer.apply_speed(value)
 
+    def player_fast_forward(self, seconds: float = 85) -> dict:
+        """一键快进固定秒数（默认 85 秒 = 1 分 25 秒）。
+
+        PotPlayer 方向键的快进步进不固定、还会被用户自定义键位改掉，做不了精确
+        85 秒；这里读当前位置后用 POT_SET_CURRENT_TIME 直接设绝对毫秒位置，一次
+        到位。播放器未运行 / 已到片尾 / 跳转失败都如实返回，绝不假装成功。
+        """
+        try:
+            delta_s = float(seconds)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "快进秒数必须是数字"}
+        if not 1 <= delta_s <= 3600:
+            return {"ok": False, "error": "快进秒数只能在 1~3600 之间"}
+        status = potplayer.read_status()
+        if not status.get("available"):
+            return {"ok": False, "error": status.get("reason") or "PotPlayer 未运行"}
+        delta_ms = int(round(delta_s * 1000))
+        position_ms = int(status.get("position_ms") or 0)
+        duration_ms = int(status.get("duration_ms") or 0)
+        target_ms = position_ms + delta_ms
+        if duration_ms > 0:                       # 0 表示时长未知，不设上限
+            target_ms = min(target_ms, duration_ms)
+        if target_ms <= position_ms:
+            return {"ok": True, "position_ms": position_ms, "target_ms": position_ms,
+                    "delta_ms": 0, "at_end": True}
+        if not potplayer.seek_current(target_ms):
+            return {"ok": False, "error": "跳转失败：找不到播放器窗口",
+                    "position_ms": position_ms}
+        return {"ok": True, "position_ms": position_ms, "target_ms": target_ms,
+                "delta_ms": target_ms - position_ms, "at_end": False}
+
     def player_bindings(self) -> dict:
         """设置页读取当前键位与步进（不暴露任意配置，只读播放控制相关项）。"""
         return {
