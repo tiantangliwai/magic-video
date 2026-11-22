@@ -41,6 +41,22 @@ class ApiTests(IsolatedDbTestCase):
         self.assertEqual(db.get_int("complete_percent"), 88)
         self.assertIsNone(db.get_setting("injected_key"))
 
+    def test_poster_columns_persists_and_clamps(self):
+        # 合法值落库，并在 get_app_info / get_settings 带出供首屏与设置页读取
+        self.api.save_settings({"poster_columns": 5})
+        self.assertEqual(db.get_int("poster_columns"), 5)
+        self.assertEqual(self.api.get_app_info()["poster_columns"], 5)
+        self.assertEqual(str(self.api.get_settings()["poster_columns"]), "5")
+        # 越界与非数字回退到 0（自动），不破坏网格布局
+        for bad in ("99", "1", "abc", -3):
+            self.api.save_settings({"poster_columns": bad})
+            self.assertEqual(db.get_int("poster_columns"), 0, bad)
+        # 0 与边界 2/10 合法
+        self.api.save_settings({"poster_columns": 2})
+        self.assertEqual(db.get_int("poster_columns"), 2)
+        self.api.save_settings({"poster_columns": 10})
+        self.assertEqual(db.get_int("poster_columns"), 10)
+
     def test_settings_change_resets_online_probe(self):
         with mock.patch("app.metadata.reset_online") as reset:
             self.api.save_settings({"http_proxy": "http://127.0.0.1:7890"})

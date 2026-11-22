@@ -128,6 +128,9 @@ DEFAULTS = {
     "title_lang_pref": "cn",
     "window_width": 1180,
     "window_height": 780,
+    # 海报墙每行卡片数：0=按窗口宽度自动（minmax 150px，原有行为），
+    # 2~10=固定列数（列越少封面图越大）。解决「窗口最大化后一行挤很多张、图太小」。
+    "poster_columns": 0,
     "minimize_to_tray": 1,
     "theme": "light",  # 展示风格：light(白) / dark(黑)，存 SQLite 而非 localStorage（窗口是 private_mode）
     # 默认在软件内播放 PotPlayer；任何一步嵌入失败都会自动降级为独立窗口

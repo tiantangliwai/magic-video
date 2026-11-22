@@ -536,7 +536,18 @@ class Api:
             "potplayer": potplayer.potplayer_exe(),
             "python": sys.version.split()[0],
             "theme": self._theme(),
+            # 每行卡片数：随主题一起在首屏注入，避免刷新后短暂按默认列数排布
+            "poster_columns": self._poster_columns(),
         }
+
+    @staticmethod
+    def _poster_columns() -> int:
+        """海报墙列数：0=自动，2~10=固定；越界值回退默认，避免破坏网格布局。"""
+        try:
+            n = int(str(db.get_setting("poster_columns", 0)).strip())
+        except (TypeError, ValueError):
+            return 0
+        return n if n == 0 or 2 <= n <= 10 else 0
 
     @staticmethod
     def _theme() -> str:
@@ -2483,6 +2494,8 @@ class Api:
             # 完成判定四阈值（v0.1.6）：片头忽略秒数 / 最低续播百分比 / 片尾忽略百分比
             "min_resume_percent", "ignore_seconds_at_start", "ignore_percent_at_end",
             "http_proxy", "metadata_source", "bangumi_base", "window_width", "window_height",
+            # 海报墙每行卡片数（0=自动 / 2~10=固定），越界值在写入前收敛
+            "poster_columns",
             # 刮削限速与缓存（v0.1.6）：请求间隔 / 429 退避秒数 / 负缓存 TTL / 成功缓存天数
             "bangumi_rate_ms", "bangumi_backoff_sec", "online_negative_ttl_sec",
             "online_cache_ttl_days",
@@ -2507,6 +2520,13 @@ class Api:
                     value = obsidian.safe_folder(str(value))
                 except ValueError:
                     continue  # 非法路径直接忽略，sync 时也会二次拦截
+            if key == "poster_columns":
+                # 只允许 0（自动）或 2~10 列；非法值回退默认，防止把网格撑坏
+                try:
+                    n = int(str(value).strip())
+                except (TypeError, ValueError):
+                    n = 0
+                value = n if (n == 0 or 2 <= n <= 10) else 0
             db.set_setting(key, value)
         if any(k in (data or {}) for k in (
                 "http_proxy", "bangumi_base", "metadata_source",

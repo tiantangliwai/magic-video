@@ -408,7 +408,10 @@ button[disabled] { opacity: .45; cursor: not-allowed; }
 .tree-leaf .file-row .mono { font-size: 10px; }
 
 /* 剧集墙：卡片式作品海报（参考影视/动漫站的展示排版） */
-.poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+/* 每行卡片数：--poster-cols=auto 时按宽度自动铺（原行为，min 150px）；
+   固定 N 列时前端把 --poster-cols 设为数字 N，卡片均分、封面更大。
+   --poster-min 供自动模式微调最小列宽，默认 150px。 */
+.poster-grid { display: grid; grid-template-columns: repeat(var(--poster-cols, auto-fill), minmax(var(--poster-min, 150px), 1fr));
   gap: 14px; margin-top: 6px; }
 .poster-card { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
   overflow: hidden; display: flex; flex-direction: column; transition: transform .12s, box-shadow .12s; }

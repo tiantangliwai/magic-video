@@ -305,6 +305,22 @@ class PosterMarkerFrontendTests(unittest.TestCase):
         self.assertIn(".poster-card { position: relative", self.css)
         self.assertIn(".poster-state { position: absolute", self.css)
 
+    def test_poster_columns_option_and_grid_variable(self):
+        # 设置页下拉：0=自动，3~10 固定列
+        self.assertIn('id="set-poster_columns"', self.js)
+        self.assertIn("每行 3 张（封面最大）", self.js)
+        self.assertIn("每行 10 张（封面最小）", self.js)
+        # 保存白名单包含该键，且保存后立即应用
+        self.assertIn("'poster_columns'", self.js)
+        self.assertIn("applyPosterColumns(r.poster_columns)", self.js)
+        # 启动时从 get_app_info 带出的值应用
+        self.assertIn("applyPosterColumns(info.poster_columns)", self.js)
+        # CSS 网格用变量控制列数与最小列宽，默认回退 auto-fill/150px
+        self.assertIn("repeat(var(--poster-cols, auto-fill)", self.css)
+        self.assertIn("minmax(var(--poster-min, 150px), 1fr)", self.css)
+        self.assertIn("setProperty('--poster-cols'", self.js)
+        self.assertIn("setProperty('--poster-min', '0px')", self.js)
+
     def test_source_and_match_filters_in_poster_toolbar(self):
         block = self.js.split("async function renderPosters()", 1)[1].split(
             "// 全盘快搜是左侧独立入口", 1)[0]

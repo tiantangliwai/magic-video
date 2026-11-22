@@ -29,6 +29,23 @@ function applyTheme(theme) {
   if (label) label.textContent = currentTheme === 'dark' ? '浅色' : '深色';
 }
 
+// 海报墙每行卡片数：0=自动铺满（CSS auto-fill），2~10=固定 N 列。
+// 用根元素的 CSS 变量一次性作用到所有共享 .poster-grid 的视图
+// （剧集墙 / 媒体库封面墙 / 看过的列表 / 网页搜索），不必逐处重绘。
+let posterColumns = 0;
+function applyPosterColumns(value) {
+  const n = Number(value);
+  posterColumns = (n >= 2 && n <= 10) ? Math.round(n) : 0;
+  const root = document.documentElement.style;
+  if (posterColumns) {
+    root.setProperty('--poster-cols', String(posterColumns));
+    root.setProperty('--poster-min', '0px');  // 固定列时 N 列等宽均分，封面最大且窄窗口不溢出
+  } else {
+    root.removeProperty('--poster-cols');  // 回退 auto-fill + 150px 下限
+    root.removeProperty('--poster-min');
+  }
+}
+
 // 封面 data URI 进程内缓存：同一作品名只向 Python 要一次。
 // 后端也有按文件 mtime 失效的缓存，这里是第二层——切视图时不必把
 // 几百张 base64 重新跨进程搬一遍，这是媒体库/剧集墙切换卡顿的主要来源。
@@ -1723,6 +1740,19 @@ async function renderSettings() {
           </div><div class="tip">下次启动生效</div></div>
         <div class="field"><label>展示风格</label>
           <div class="tip">点右上角「深色 / 浅色」即可切换黑白两套主题，设置会保存到本机数据库。</div></div>
+        <div class="field"><label>海报每行数量</label>
+          <select class="input" id="set-poster_columns">
+            ${option(0, '自动铺满（按窗口宽度）', s.poster_columns ?? 0)}
+            ${option(3, '每行 3 张（封面最大）', s.poster_columns)}
+            ${option(4, '每行 4 张', s.poster_columns)}
+            ${option(5, '每行 5 张', s.poster_columns)}
+            ${option(6, '每行 6 张', s.poster_columns)}
+            ${option(7, '每行 7 张', s.poster_columns)}
+            ${option(8, '每行 8 张', s.poster_columns)}
+            ${option(9, '每行 9 张', s.poster_columns)}
+            ${option(10, '每行 10 张（封面最小）', s.poster_columns)}
+          </select>
+          <div class="tip">剧集墙、媒体库封面墙、看过的列表卡片都按此每行数量展示；数字越小封面越大。窗口最大化后如果封面太小，调小这个数值即可。</div></div>
       </div>
       <div class="card"><h3>数据目录</h3>
         <div class="btn-row">
@@ -3047,7 +3077,7 @@ async function handleAction(action, btn) {
     case 'save-settings': {
       const keys = ['potplayer_path', 'poll_interval_sec', 'bluetooth_speaker_name', 'complete_percent',
         'min_resume_percent', 'ignore_seconds_at_start', 'ignore_percent_at_end', 'http_proxy',
-        'metadata_source', 'bangumi_base', 'window_width', 'window_height',
+        'metadata_source', 'bangumi_base', 'window_width', 'window_height', 'poster_columns',
         'title_lang_pref',
         // 刮削限速与缓存（v0.1.6）：负缓存按小时输入，保存时换算成秒
         'bangumi_rate_ms', 'bangumi_backoff_sec', 'online_cache_ttl_days',
@@ -3068,6 +3098,8 @@ async function handleAction(action, btn) {
         toast('设置未保存：' + r.settings_error, false);
         return;
       }
+      // 列数即时生效：保存回包里带最新值，先按它重排，不必等下一次 refresh
+      if (r && r.poster_columns !== undefined) applyPosterColumns(r.poster_columns);
       if (panelMode) {
         // 独立设置窗口：浮层就是本窗口的全部内容，保存后重开（重新读回最新值），
         // 绝不 closeSettingsDialog——那会把本窗口唯一的内容藏起来变成空白。
@@ -3721,6 +3753,7 @@ async function init() {
     try {
       const info = await call('get_app_info');
       applyTheme(info.theme);
+      applyPosterColumns(info.poster_columns);
     } catch (e) { /* 忽略 */ }
     try {
       if (panelMode === 'settings') {
@@ -3736,6 +3769,7 @@ async function init() {
     const info = await call('get_app_info');
     document.getElementById('versionText').textContent = `v${info.version} · 数据仅存本机`;
     applyTheme(info.theme);
+    applyPosterColumns(info.poster_columns);
   } catch (e) { /* 忽略 */ }
   // 原生窗口标题栏不受 CSS 控制，窗口就绪后同步一次；重启深色模式也不会退回白条
   try { await call('sync_native_theme'); } catch (e) { /* 不支持 DWM 时静默降级 */ }
