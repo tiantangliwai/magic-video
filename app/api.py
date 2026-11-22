@@ -816,7 +816,7 @@ class Api:
                 return
             title = (row.get("title_cn") or row.get("title_guess")
                      or row.get("title_raw") or row.get("filename") or "")
-            title = importer._strip_episode_suffix(title, row.get("episode_no"))
+            title = importer.work_title_from_filename(title, row.get("episode_no"))
             if title:
                 importer.sync_watched_from_progress(
                     only_titles=[title], merge_duplicates=False)

@@ -300,7 +300,7 @@ class Watcher:
             from . import importer          # 延迟导入：守护启动时不必加载词典
             title = (record.get("title_cn") or record.get("title_guess")
                      or record.get("title_raw") or record.get("filename") or "")
-            title = importer._strip_episode_suffix(title, record.get("episode_no"))
+            title = importer.work_title_from_filename(title, record.get("episode_no"))
             if not title:
                 return
             importer.sync_watched_from_progress(

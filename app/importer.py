@@ -73,6 +73,23 @@ _DIRTY_SHELL_RE = re.compile(
 _LEADING_COLON_RE = re.compile(r"^\s*[：:]\s*")
 _JUNK_TITLE_RE = re.compile(r"^[\s\-–—~～。·、,，]*完?[\s。·]*$")
 
+# ---------- 发布组文件名 → 中文作品名 ----------
+# 字幕组命名 ``[组名][作品名][集号][规格]...``会把中文作品名包在方括号里。
+# 老版本 scanner 的 BRACKET_RE 不分组名/作品名一律删光，清洗结果为空 → 回退成
+# 整个文件名；那一批 media_files 的 episode_no 也是 NULL。同步时若拿整串当
+# 作品名，01/02 各是一条 → 看过的列表里「同一部剧两条」。
+# 保守判定：只有除中文候选外还存在明确「集号段 / 规格段 / 发布组段」时，才认定
+# 这是发布组文件名；作品名自带方括号（如 ``[爱的躯壳]``）不动。
+_RELEASE_BRACKET_RE = re.compile(r"[\[【]([^\[\]【】]{1,60})[\]】]")
+_RELEASE_BRACKET_CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_RELEASE_EP_SEG_RE = re.compile(r"\d{1,4}(?:v\d)?")
+_RELEASE_NOISE_SEG_RE = re.compile(
+    r"(?:1080p|720p|2160p|4k|10bit|8bit|hevc|x26[45]|h26[45]|bdrip|bluray|"
+    r"web-?rip|web-?dl|flac|aac|ac3|dts|raws?|chs|cht|jap|gb|big5|简|繁|"
+    r"内嵌|外挂|xksub|kktv|字幕组|压制|制作组|发布组|合集|完结|剧场版)",
+    re.IGNORECASE,
+)
+
 
 def clean_watched_title(title: str) -> str:
     """清洗已入库的脏标题；只剥噪音外壳，不动合法年份/集数括注与季集字段。
@@ -622,6 +639,46 @@ def _strip_episode_suffix(title: str, episode_no) -> str:
     return stripped or title
 
 
+def work_title_from_filename(title, episode_no=None) -> str:
+    """从任意媒体标题里取「同步用的作品名」，每集都得到同一个键。
+
+    三种输入按顺序处理，互不影响：
+
+    * 发布组文件名 ``[DBD-Raws][家里蹲吸血姬的苦闷][01][1080P][BDRip]...``：
+      挑出含中文的方括号段当作品名；集号段/规格段/英文组名不算作品。
+      这样一部 12 集番的 12 行都归到「家里蹲吸血姬的苦闷」。
+    * 老格式 ``Kaichou wa Maid-sama! 02``：交给 :func:`_strip_episode_suffix`
+      剥掉末尾集号（只剥恰好等于 episode_no 的数字，不误伤「魔王2099」）。
+    * 已经干净的作品名 / 中文标题：原样返回。
+
+    只做「挑一段」而非猜测/拼接，宁可保留原串也不把发布组串写成作品名。
+    """
+    text = str(title or "").strip()
+    if not text:
+        return text
+    segments = [m.group(1).strip() for m in _RELEASE_BRACKET_RE.finditer(text)]
+    if len(segments) >= 2:
+        cjk_segments = []
+        has_marker = False                       # 是否确实存在集号 / 规格 / 发布组标记
+        for seg in segments:
+            if not seg:
+                continue
+            if _RELEASE_EP_SEG_RE.fullmatch(seg):  # [01] / [02] 纯集号
+                has_marker = True
+                continue
+            if _RELEASE_NOISE_SEG_RE.search(seg) or not _RELEASE_BRACKET_CJK_RE.search(seg):
+                # 规格串、纯英文组名（DBD-Raws / BDRip / FLAC）
+                has_marker = True
+                continue
+            cjk_segments.append(seg)
+        if has_marker and len(cjk_segments) == 1:
+            return clean_watched_title(cjk_segments[0])
+        # 多个中文方括号段（如 [组名中文][作品名]）：取最长的那个，避免把组名当作品
+        if has_marker and len(cjk_segments) > 1:
+            return clean_watched_title(max(cjk_segments, key=len))
+    return clean_watched_title(_strip_episode_suffix(text, episode_no))
+
+
 def _merge_playback_duplicates() -> int:
     """合并旧版「每集一条」的 playback 记录，返回删除的重复行数（幂等）。
 
@@ -639,18 +696,29 @@ def _merge_playback_duplicates() -> int:
     )
     groups: dict[tuple[str, int], list[dict]] = {}
     for r in rows:
-        key = (str(r.get("title") or "").strip().lower(), _season_key(r.get("season_no")))
+        # 旧行可能存的是整串发布组文件名（[组][片名][01][规格]...），直接用原串
+        # 分组会把每一集当成不同作品、永远合并不掉。先归一成作品名再分组。
+        key = (work_title_from_filename(r.get("title")).lower(),
+               _season_key(r.get("season_no")))
         groups.setdefault(key, []).append(r)
     removed = 0
     for items in groups.values():
-        if len(items) < 2:
-            continue
         keep = items[0]
         starts = [int(i["episode_from"]) for i in items if i.get("episode_from") is not None]
         ends = [int(i["episode_to"]) for i in items if i.get("episode_to") is not None]
+        updates = ["episode_from = ?", "episode_to = ?"]
+        params: list = [min(starts) if starts else None, max(ends) if ends else None]
+        # 保留行的标题若是发布组文件名就归一成作品名，否则合并后仍显示带 [01] 的长串。
+        # match_by='user' 是用户手改的中文名，绝不覆盖。
+        if str(keep.get("match_by") or "") != "user":
+            work = work_title_from_filename(keep.get("title"))
+            if work and work.lower() != str(keep.get("title") or "").strip().lower():
+                updates += ["title = ?", "title_cn = ?", "match_by = 'native'"]
+                params += [work, work]
+        params.append(keep["id"])
         db.execute(
-            "UPDATE watched_list SET episode_from = ?, episode_to = ? WHERE id = ?",
-            (min(starts) if starts else None, max(ends) if ends else None, keep["id"]),
+            "UPDATE watched_list SET " + ", ".join(updates) + " WHERE id = ?",
+            tuple(params),
         )
         for extra in items[1:]:
             db.execute("DELETE FROM watched_list WHERE id = ?", (extra["id"],))
@@ -703,7 +771,7 @@ def sync_watched_from_progress(only_titles=None, *, merge_duplicates: bool = Tru
     for item in completed:
         base = (item.get("title_cn") or item.get("title_guess")
                 or item.get("title_raw") or item.get("filename") or "")
-        title = clean_watched_title(_strip_episode_suffix(base, item.get("episode_no")))
+        title = work_title_from_filename(base, item.get("episode_no"))
         if not title or _JUNK_TITLE_RE.match(title):
             skipped += 1
             continue
@@ -715,6 +783,10 @@ def sync_watched_from_progress(only_titles=None, *, merge_duplicates: bool = Tru
             continue
         ep = item.get("episode_no")
         cn = (item.get("title_cn") or "").strip()
+        if title != clean_watched_title(_strip_episode_suffix(base, item.get("episode_no"))):
+            # base 是发布组文件名 → title 已剥出作品名；title_cn 不能继续存整串，
+            # 否则前端优先显示 title_cn 时又变回 `[组][片名][01][规格]`。
+            cn = title
         key = (title.lower(), _season_key(season))
         bucket = buckets.get(key)
         if bucket is None:

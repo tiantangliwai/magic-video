@@ -126,6 +126,59 @@ class SyncDedupeTests(IsolatedDbTestCase):
         self.assertIsNone(rows[0]["episode_from"])
         self.assertIsNone(rows[0]["episode_to"])
 
+    def test_release_bracket_filenames_merge_into_one_work(self):
+        """发布组命名 [组][片名][ nn ][规格]：每集各插一条的回归用例。
+
+        真实库里 media_files 的 title_guess/title_cn 是整串文件名、episode_no 为
+        NULL，同步前若不剥出作品名，01/02 各成一条。同一部必须聚合成一行，且
+        写库的 title/title_cn 是干净作品名。
+        """
+        names = [
+            f"[DBD-Raws][家里蹲吸血姬的苦闷][{ep}][1080P][BDRip][HEVC-10bit][FLAC]"
+            for ep in (1, 2, 3)
+        ]
+        for name in names:
+            self._completed(name + ".mkv", name)
+        result = self.api.sync_watched_from_history()
+        self.assertEqual(result["added"], 1)
+        rows = self._rows()
+        self.assertEqual(len(rows), 1, "同一部番只能有一行")
+        self.assertEqual(rows[0]["title"], "家里蹲吸血姬的苦闷")
+        self.assertEqual(rows[0]["title_cn"], "家里蹲吸血姬的苦闷")
+
+    def test_legacy_release_bracket_rows_are_merged_and_renamed(self):
+        """已落库的两条整串 playback 行要合并成一条并归一标题。"""
+        for ep in (1, 2):
+            name = f"[DBD-Raws][家里蹲吸血姬的苦闷][{ep:02d}][1080P][BDRip][HEVC-10bit][FLAC]"
+            db.execute(
+                "INSERT INTO watched_list(title, title_cn, source, match_by, note) "
+                "VALUES (?, ?, 'playback', 'native', '')", (name, name),
+            )
+        result = self.api.sync_watched_from_history()
+        rows = self._rows()
+        self.assertEqual(len(rows), 1, "旧的两条整串行必须合并")
+        self.assertEqual(result["merged"], 1)
+        self.assertEqual(rows[0]["title"], "家里蹲吸血姬的苦闷")
+
+    def test_release_bracket_user_renamed_row_keeps_its_title(self):
+        """用户手改过标题（match_by=user）的行不因合并被覆盖。"""
+        db.execute(
+            "INSERT INTO watched_list(title, title_cn, source, match_by) "
+            "VALUES (?, ?, 'playback', 'user')",
+            ("[DBD-Raws][家里蹲吸血姬的苦闷][01][1080P]", "我改的名字"),
+        )
+        db.execute(
+            "INSERT INTO watched_list(title, title_cn, source, match_by) "
+            "VALUES (?, ?, 'playback', 'native')",
+            ("[DBD-Raws][家里蹲吸血姬的苦闷][02][1080P]",
+             "[DBD-Raws][家里蹲吸血姬的苦闷][02][1080P]"),
+        )
+        self.api.sync_watched_from_history()
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["title_cn"], "我改的名字")
+        self.assertEqual(rows[0]["match_by"], "user")
+
 
 if __name__ == "__main__":
     unittest.main()
