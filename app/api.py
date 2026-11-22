@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,7 +21,8 @@ import psutil
 from . import (
     __version__, autostart, backup, blacklist, bluetooth, config, covers, db, embedded_player,
     everything, file_ops, importer, library_tree, listimport, metadata, obsidian,
-    panels, potplayer, runtime, scanner, snapshot, textmatch, theme_native, watchlist, websearch,
+    panels, potplayer, runtime, scanner, snapshot, subtitles, textmatch, theme_native,
+    watchlist, websearch,
 )
 
 
@@ -2950,6 +2952,94 @@ class Api:
     def open_bluetooth_settings(self) -> dict:
         """前端「一键连接」按钮：打开 Windows 蓝牙设置页。"""
         return bluetooth.open_bluetooth_settings()
+
+    # ---------- 外置字幕：扫描同目录 + 选为同名（PotPlayer 自动加载） ----------
+    @staticmethod
+    def _subtitle_video_path(file_id=None, path=None) -> Path:
+        """把 file_id / path 解析成存在的视频路径，否则抛 ValueError。"""
+        if path:
+            p = Path(str(path).strip())
+        else:
+            row = db.row("SELECT path FROM media_files WHERE id = ?", (int(file_id),))
+            if not row:
+                raise ValueError("找不到该文件记录")
+            p = Path(row["path"])
+        if not p.is_file():
+            raise ValueError("视频文件不存在或已被移动")
+        return p
+
+    def find_subtitles(self, file_id=None, path=None) -> dict:
+        """列出视频同目录（含字幕子目录）的字幕候选，并标出当前生效的一条。
+
+        PotPlayer 默认加载「与视频同名」的字幕，所以 active = 同名文件。
+        字幕不入库，纯即时扫描；候选按匹配分排序。
+        """
+        try:
+            video = self._subtitle_video_path(file_id, path)
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "error": str(exc)}
+        best, cands = subtitles.best_for_video(video)
+        active_name = f"{video.stem}"
+        for c in cands:
+            c["active"] = Path(c["path"]).stem == active_name
+        return {"ok": True, "video": str(video), "active": best, "subtitles": cands}
+
+    def select_subtitle(self, subtitle_path=None, file_id=None, path=None) -> dict:
+        """把选中的字幕设为该视频的字幕：复制成「视频同名.<ext>」。
+
+        只接受视频同目录（或字幕子目录）内的字幕文件，防止路径穿越；
+        复制前把已有的同名字幕备份成 ``.bak``（可恢复），不碰视频文件本身。
+        返回新字幕路径，前端据此带断点重新播放即可生效。
+        """
+        try:
+            video = self._subtitle_video_path(file_id, path)
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "error": str(exc)}
+        src = Path(str(subtitle_path or "").strip())
+        if not src.is_file() or src.suffix.lower() not in config.SUBTITLE_EXTS:
+            return {"ok": False, "error": "不是受支持的字幕文件"}
+        # 安全：只允许视频所在目录及其字幕子目录里的文件
+        allowed = {video.parent.resolve()}
+        allowed.update((video.parent / d).resolve() for d in subtitles._SUB_DIRS if d)
+        try:
+            src_resolved = src.resolve()
+        except OSError:
+            return {"ok": False, "error": "字幕路径无效"}
+        if src_resolved.parent not in allowed:
+            return {"ok": False, "error": "字幕必须位于视频所在目录（或其字幕子目录）"}
+        # 先清场：把视频所有「同名字幕」（各种扩展名）改为 .off，避免多个同名文件
+        # 同时被 PotPlayer 加载（.ass 和 .srt 同名会让播放器叠加或随机选一个）。
+        for ext in config.SUBTITLE_EXTS:
+            existing = video.with_suffix(ext)
+            if existing.is_file() and existing.resolve() != src_resolved:
+                try:
+                    existing.replace(existing.with_suffix(ext + ".off"))
+                except OSError:
+                    pass
+        dst = video.with_suffix(src.suffix.lower())
+        try:
+            if src_resolved != dst.resolve():
+                shutil.copy2(src_resolved, dst)
+        except OSError as exc:
+            return {"ok": False, "error": f"设置字幕失败：{exc}"}
+        return {"ok": True, "subtitle": str(dst), "name": dst.name}
+
+    def clear_subtitle(self, file_id=None, path=None) -> dict:
+        """关闭字幕：把同名外置字幕改名为 ``.off``（可逆），重新播放即无字幕。"""
+        try:
+            video = self._subtitle_video_path(file_id, path)
+        except (ValueError, TypeError) as exc:
+            return {"ok": False, "error": str(exc)}
+        changed = []
+        for ext in config.SUBTITLE_EXTS:
+            f = video.with_suffix(ext)
+            if f.is_file():
+                try:
+                    f.replace(f.with_suffix(ext + ".off"))
+                    changed.append(f.name)
+                except OSError:
+                    pass
+        return {"ok": True, "cleared": changed}
 
     def play_file(self, file_id: int, from_start: bool = False) -> dict:
         try:

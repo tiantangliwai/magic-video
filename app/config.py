@@ -85,6 +85,8 @@ VIDEO_EXTS = {
     ".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".flv", ".ts",
     ".m2ts", ".webm", ".rmvb", ".rm", ".mpg", ".mpeg", ".vob", ".3gp",
 }
+# 外置字幕扩展名：仅用于「视频同目录字幕扫描」，不进媒体库（scanner 仍只收 VIDEO_EXTS）
+SUBTITLE_EXTS = {".ass", ".srt", ".ssa", ".vtt", ".sub", ".sup"}
 IGNORE_DIR_NAMES = {"$RECYCLE.BIN", "System Volume Information", ".git", "node_modules"}
 IGNORE_NAME_PATTERNS = ("sample", "trailer", "特典", "SP", "NCOP", "NCED", "Menu", "Preview")
 

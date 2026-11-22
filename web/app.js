@@ -479,7 +479,7 @@ async function playSmart(kind, value, fromStart) {
       ? await call('play_external', value)
       : await call('play_file', Number(value), fromStart);
     handleBluetoothTip(r.bluetooth);
-    if (r.ok) { currentPlaying = started; syncPlayerBar(true); }
+    if (r.ok) { currentPlaying = started; syncPlayerBar(true); refreshSubtitles(); }
     toast(r.ok ? (r.position_ms ? `从 ${fmtMs(r.position_ms)} 继续播放` : '已开始播放')
       : (r.error || '播放失败'), r.ok);
     return;
@@ -505,6 +505,7 @@ async function playSmart(kind, value, fromStart) {
   }
   currentPlaying = { ...started, title: r.title || started.title };
   syncPlayerBar(true);
+  refreshSubtitles();
   const titleEl = document.getElementById('playerStageTitle');
   if (titleEl) titleEl.textContent = currentPlaying.title || '正在播放';
   const hintEl = document.getElementById('playerEpisodeHint');
@@ -2659,6 +2660,59 @@ function syncPlayerBar(available) {
   bar.hidden = !(available || (currentPlaying && currentPlaying.fileId));
 }
 
+// ---------- 外置字幕：扫描视频同目录，切换时设为同名后重播（PotPlayer 自动加载） ----------
+let subtitleScanKey = '';            // 避免同一视频反复扫描；格式 "id:<fileId>" / "path:<path>"
+let subtitleLoading = false;
+
+async function refreshSubtitles(force) {
+  if (!apiReady() || !currentPlaying) return;
+  const key = currentPlaying.fileId ? `id:${currentPlaying.fileId}` : `path:${currentPlaying.path}`;
+  if (!force && key === subtitleScanKey) return;
+  subtitleScanKey = key;
+  const data = currentPlaying.fileId
+    ? await call('find_subtitles', currentPlaying.fileId)
+    : await call('find_subtitles', null, currentPlaying.path);
+  const sels = ['topPlayerSubtitle', 'playerSubtitle'].map(id => document.getElementById(id)).filter(Boolean);
+  if (!data || !data.ok || !(data.subtitles || []).length) {
+    sels.forEach(s => { s.innerHTML = ''; s.hidden = true; });
+    return;
+  }
+  const active = data.subtitles.find(x => x.active);
+  const opts = ['<option value="__off__">无字幕（关闭）</option>']
+    .concat(data.subtitles.map(s => {
+      const label = (s.episode != null ? `E${String(s.episode).padStart(2, '0')} · ` : '') + s.name;
+      return `<option value="${esc(s.path)}"${s.active ? ' selected' : ''}>${esc(label)}</option>`;
+    })).join('');
+  sels.forEach(s => { s.innerHTML = opts; s.hidden = false; });
+  if (active) sels.forEach(s => { s.value = active.path; });
+}
+
+async function changeSubtitle(value) {
+  if (!currentPlaying || subtitleLoading) return;
+  subtitleLoading = true;
+  try {
+    let r;
+    if (value === '__off__') {
+      r = currentPlaying.fileId
+        ? await call('clear_subtitle', currentPlaying.fileId)
+        : await call('clear_subtitle', null, currentPlaying.path);
+    } else {
+      r = currentPlaying.fileId
+        ? await call('select_subtitle', value, currentPlaying.fileId)
+        : await call('select_subtitle', value, null, currentPlaying.path);
+    }
+    if (!r || !r.ok) { toast((r && r.error) || '字幕设置失败', false); return; }
+    toast(value === '__off__' ? '已关闭字幕，正在重新播放…' : '字幕已切换，正在重新播放…', true);
+    // 带断点重播：同名 .ass 会被 PotPlayer 自动加载
+    if (currentPlaying.fileId) await playSmart('id', currentPlaying.fileId, false);
+    else await playSmart('path', currentPlaying.path, false);
+    subtitleScanKey = '';             // 字幕文件变了，下次强制重新扫描
+    await refreshSubtitles(true);
+  } finally {
+    subtitleLoading = false;
+  }
+}
+
 async function updatePlayerChip() {
   if (!apiReady()) return;
   try {
@@ -3760,6 +3814,14 @@ document.addEventListener('keydown', (ev) => {
 document.addEventListener('change', (ev) => {
   const el = ev.target;
   if (el.id === 'playerSpeed' || el.id === 'topPlayerSpeed') { setPlayerSpeed(el.value); return; }
+  if (el.id === 'playerSubtitle' || el.id === 'topPlayerSubtitle') {
+    ['playerSubtitle', 'topPlayerSubtitle'].forEach(id => {
+      const other = document.getElementById(id);
+      if (other && other !== el) other.value = el.value;
+    });
+    changeSubtitle(el.value);
+    return;
+  }
   if (el.id === 'historySelectAll') {
     document.querySelectorAll('.history-pick').forEach(c => { c.checked = el.checked; });
     updateHistoryBatchInfo();
