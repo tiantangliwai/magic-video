@@ -780,6 +780,13 @@ function fileListCard(title, hint, directories) {
         data-edit="0" title="只浏览与播放，不显示改名 / 删除文件等按钮">纯查看</button>
       <button class="btn btn-sm ${s.editMode ? 'btn-primary' : ''}" data-action="file-edit-mode"
         data-edit="1" title="显示改名 / 删除文件 / 删除整部本地文件">编辑模式</button>
+      <select class="input" id="fileCols" title="封面墙一行展示几张；数字越小海报越大">
+        ${option(0, '每行：自动', posterColumns)}${option(3, '每行 3 张', posterColumns)}
+        ${option(4, '每行 4 张', posterColumns)}${option(5, '每行 5 张', posterColumns)}
+        ${option(6, '每行 6 张', posterColumns)}${option(7, '每行 7 张', posterColumns)}
+        ${option(8, '每行 8 张', posterColumns)}${option(9, '每行 9 张', posterColumns)}
+        ${option(10, '每行 10 张', posterColumns)}
+      </select>
     </div>
     <div class="btn-row" style="margin-bottom:10px">
       <button class="btn btn-sm" data-action="file-refresh">刷新列表</button>
@@ -2176,6 +2183,13 @@ async function renderPosters() {
       <button class="btn btn-sm ${posterState.mode === 'season' ? 'btn-primary' : ''}" data-action="poster-mode" data-mode="season">按季</button>
       <button class="btn btn-sm ${!posterState.editMode ? 'btn-primary' : ''}" data-action="poster-edit-mode" data-edit="0" title="只浏览海报与分集，不显示改名 / 设定封面等按钮">纯查看</button>
       <button class="btn btn-sm ${posterState.editMode ? 'btn-primary' : ''}" data-action="poster-edit-mode" data-edit="1" title="显示改名 / 评分 / 设定封面 / 清理按钮">编辑模式</button>
+      <select class="input poster-filter" id="posterCols" title="一行展示几部作品；数字越小海报越大，窗口最大化后建议调小">
+        ${option(0, '每行：自动', posterColumns)}${option(3, '每行 3 张', posterColumns)}
+        ${option(4, '每行 4 张', posterColumns)}${option(5, '每行 5 张', posterColumns)}
+        ${option(6, '每行 6 张', posterColumns)}${option(7, '每行 7 张', posterColumns)}
+        ${option(8, '每行 8 张', posterColumns)}${option(9, '每行 9 张', posterColumns)}
+        ${option(10, '每行 10 张', posterColumns)}
+      </select>
     </div>
     <div id="posterGrid" class="poster-grid">${empty('正在加载剧集墙', '读取媒体库分组…')}</div>
   </div>`);
@@ -3757,6 +3771,19 @@ document.addEventListener('change', (ev) => {
     handlers[el.id]();
     fileListState.page = 1;
     loadFileList();
+    return;
+  }
+  // 每行数量：CSS 变量即时重排，不重新拉数据；后端只需持久化这一个键
+  if (el.id === 'posterCols' || el.id === 'fileCols') {
+    const n = Number(el.value) || 0;
+    applyPosterColumns(n);
+    ['posterCols', 'fileCols'].forEach(id => {
+      const other = document.getElementById(id);
+      if (other) other.value = String(n);
+    });
+    call('save_settings', { poster_columns: n }).then(r => {
+      if (r && r.settings_error) toast('每行数量保存失败：' + r.settings_error, false);
+    }).catch(() => {});
     return;
   }
   // 剧集墙来源 / 状态筛选：后端按 opt 过滤并缓存，需重新拉数据

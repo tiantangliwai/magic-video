@@ -321,6 +321,23 @@ class PosterMarkerFrontendTests(unittest.TestCase):
         self.assertIn("setProperty('--poster-cols'", self.js)
         self.assertIn("setProperty('--poster-min', '0px')", self.js)
 
+    def test_poster_and_file_toolbar_have_inline_column_picker(self):
+        # 用户反馈「没找到在哪里调整一行几个」——下拉必须直接出现在剧集墙和媒体库工具栏，
+        # 不能只藏在设置页深层。两处都用 posterColumns 作为当前值渲染。
+        posters = self.js.split("async function renderPosters()", 1)[1].split(
+            "await loadPosterWall()", 1)[0]
+        self.assertIn('id="posterCols"', posters)
+        self.assertIn("option(0, '每行：自动', posterColumns)", posters)
+        # 媒体库工具栏同样就地可调
+        files = self.js.split("id=\"fileViewMode\"", 1)[1].split("id=\"fileListPager\"", 1)[0]
+        self.assertIn('id="fileCols"', files)
+        # change 事件即时应用 + 只持久化这一个键，不重新拉整墙数据
+        handler = self.js.split("// 每行数量：CSS 变量即时重排", 1)[1].split(
+            "// 剧集墙来源 / 状态筛选", 1)[0]
+        self.assertIn("el.id === 'posterCols' || el.id === 'fileCols'", handler)
+        self.assertIn("applyPosterColumns(n)", handler)
+        self.assertIn("call('save_settings', { poster_columns: n })", handler)
+
     def test_cover_uris_batched_and_progressive_paint(self):
         # 分批取封面：每批 40 张 + 批间让出主线程，避免 300+ 张 base64 卡死 WebView
         cov_fn = self.js[self.js.index("async function coverUris"):
