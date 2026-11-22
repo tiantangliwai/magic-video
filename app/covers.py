@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
 import json
@@ -1017,6 +1018,46 @@ def all_cover_entries() -> list[tuple[str, str]]:
             continue
         entries.append((title, name))
     return entries
+
+
+# ---- 海报墙缩略图 -----------------------------------------------------------
+# 原图动辄 1~3 MB，300+ 张卡一次性 base64 跨进程传输会到 180+ MB，直接把 WebView
+# 渲染线程卡死。卡片实际只显示约 150×200px，这里统一缩到最长边 400px（够 2× 高分屏），
+# JPEG q80，单张降到几十 KB。缩略图按「原图名 + mtime_ns + size」落盘缓存到数据目录，
+# 重启后直接复用；原图一变（重抓/设定封面）签名即失效重新生成。
+THUMB_MAX_EDGE = 400
+THUMB_QUALITY = 80
+
+
+def thumb_data_uri(name: str, source: Path, max_edge: int = THUMB_MAX_EDGE) -> str:
+    """把 ``source`` 原图转成缩略图 data URI，带磁盘缓存；失败抛异常由调用方降级。
+
+    只接受 ``config.COVER_DIR`` 内的文件，避免被喂入任意路径。签名含 mtime_ns + size，
+    与原图一一对应，不会在重抓封面后显示旧缩略图。
+    """
+    from PIL import Image
+
+    source = Path(source)
+    try:
+        source.resolve().relative_to(Path(config.COVER_DIR).resolve())
+    except ValueError:
+        raise ValueError("缩略图只接受本机封面目录内的文件")
+    st = source.stat()
+    if not source.is_file() or st.st_size > MAX_BYTES:
+        raise ValueError("封面文件不存在或过大")
+    thumb_dir = Path(config.DATA_DIR) / "thumbs"
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+    sig = f"{st.st_mtime_ns}-{st.st_size}"
+    target = thumb_dir / f"{Path(name).stem}-{sig}.jpg"
+    if not target.is_file():
+        with Image.open(source) as im:
+            im.load()
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            im.thumbnail((max_edge, max_edge), Image.LANCZOS)
+            im.convert("RGB").save(target, "JPEG", quality=THUMB_QUALITY, optimize=True)
+    data = target.read_bytes()
+    return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
 
 
 _CLEARED_KEY = "cover_cleared"

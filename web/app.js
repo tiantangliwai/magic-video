@@ -172,18 +172,29 @@ function setContent(html) { document.getElementById('content').innerHTML = html;
 
 // 批量取封面 data URI：只请求缓存里没有的标题，返回 {title: dataURI}。
 // 人工设定 / 恢复自动封面后调用 invalidateCoverCache() 让旧图不再命中。
-async function coverUris(titles) {
+async function coverUris(titles, onBatch) {
   // 标题必须原样作为缓存 / 返回 key：调用方（剧集墙卡片 data-title、媒体库卡片标题、
   // 看过列表 key）都用原始标题查 map。若这里 trim，末尾带空格的标题（如真实存在的
   // 「外出 … CHS 」）trim 后 key 与调用方对不上，封面明明存好了却显示占位图。
   // trim 只用来判断「是否纯空白」，不改变 key 本身。
   const list = [...new Set((titles || []).map(t => String(t == null ? '' : t)).filter(t => t.trim()))];
   const need = list.filter(t => !coverUriCache.has(t));
-  if (need.length) {
+  // 分批取：一次把 300+ 张封面的 base64 塞过 JS 桥会让 WebView 渲染线程卡死。
+  // 每批 40 张、批间让出主线程，卡片能逐批画出来；首次生成缩略图也不再整页假死。
+  const BATCH = 40;
+  for (let i = 0; i < need.length; i += BATCH) {
+    const slice = need.slice(i, i + BATCH);
     try {
-      const got = await call('cover_data_uris', need);
+      const got = await call('cover_data_uris', slice);
       Object.entries(got || {}).forEach(([k, v]) => coverUriCache.set(k, v));
     } catch (e) { /* 降级为占位图 */ }
+    if (typeof onBatch === 'function') {
+      const partial = {};
+      list.forEach(t => { if (coverUriCache.has(t)) partial[t] = coverUriCache.get(t); });
+      onBatch(partial);
+    }
+    // 让出渲染线程：给浏览器机会处理输入事件与已到位的卡片，避免整页无响应
+    await new Promise(r => setTimeout(r, 0));
   }
   const out = {};
   list.forEach(t => { if (coverUriCache.has(t)) out[t] = coverUriCache.get(t); });
@@ -1802,6 +1813,7 @@ function renderDiagnose(data) {
 let posterState = { keyword: '', cards: [], seasonCards: [], metas: {},
   mode: 'work', editMode: false, covers: {}, status: {}, loading: false,
   source: 'all', match_state: '' };
+let posterLoadSeq = 0;   // 增量重绘的竞态守卫：只有最新一次加载的封面回调才作数
 let esState = { keyword: '', rows: [], source: '', hint: '' };
 let procPollTimer = null;
 
@@ -1946,9 +1958,11 @@ function renderCoverStatus() {
 async function loadPosterWall() {
   if (posterState.loading) return;
   posterState.loading = true;
+  const seq = ++posterLoadSeq;
   try {
     const data = await call('get_poster_wall', { keyword: posterState.keyword,
       source: posterState.source, match_state: posterState.match_state });
+    if (seq !== posterLoadSeq) return;   // 期间又发起了一次加载，丢弃这次旧结果
     posterState.cards = data.cards || [];
     posterState.seasonCards = data.season_cards || [];
     // data.covers 是「标题→封面文件名」，不能直接当 img src。先渲染整墙占位，
@@ -1967,11 +1981,17 @@ async function loadPosterWall() {
       }).catch(() => {}));
     }
     if (titles.length) {
-      jobs.push(coverUris(titles).then(got => { posterState.covers = got; }).catch(() => {}));
+      // 每批封面到位就增量重绘一次：首次生成缩略图时用户能看到卡片逐批出图，
+      // 而不是对着空占位等 6 秒。seq 守卫保证切页/重载后旧回调不会覆盖新状态。
+      jobs.push(coverUris(titles, partial => {
+        if (seq !== posterLoadSeq || currentView !== 'posters') return;
+        posterState.covers = partial;
+        renderPosterCards();
+      }).then(got => { posterState.covers = got; }).catch(() => {}));
     }
     if (jobs.length) {
       await Promise.all(jobs);
-      renderPosterCards();
+      if (seq === posterLoadSeq) renderPosterCards();
     }
   } catch (err) {
     const box = document.getElementById('posterGrid');

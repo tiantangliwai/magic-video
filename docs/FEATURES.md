@@ -2212,3 +2212,26 @@ Magic Video 边界的弹框……我希望可以一边操作当前应用，一�
 - `get_app_info()` 带出该值供首屏应用；保存回包即时应用，不必等下一次刷新。
 - 设置页「数据与外观 → 外观与窗口」新下拉；`tests/test_api.py` 落库+越界收敛、`test_poster_watched.py`
   前端契约（下拉/白名单/启动应用/CSS 变量）覆盖。增量 **606/606** 全绿，compileall + node --check 通过。
+
+## 62. 修复剧集墙切换卡死：封面缩略图 + 分批逐批渲染（2026-11-22）
+
+**现象**：重启应用后切到剧集墙直接卡死（进程还在、界面无响应）。诊断确认后端取数不慢
+（冷 717ms / 热 82ms）、缓存正常，卡在封面传输：295 张原图共 125MB，解析成 356 个标题后
+`cover_data_uris` 一次性转成 **188.9MB** base64（单张最大 2MB），经 pywebview JS 桥一次性塞进
+WebView，渲染线程被 JSON 解析 + 356 个大图解码占满。卡片实际只显示约 150×200px，传原图纯属浪费。
+
+**修法（两层）**：
+- **后端缩略图** `covers.thumb_data_uri()`：最长边 400px（够 2× 高分屏）、JPEG q80，落盘到数据目录
+  `thumbs/<名>-<mtime_ns>-<size>.jpg`，签名随原图变化自动失效；只接受 `COVER_DIR` 内文件防路径穿越；
+  Pillow 失败时降级回原图（向后兼容）。体积 **188.9MB → 12.6MB**（15×），单张最大 2MB → 60KB。
+  Pillow 已是依赖且 build_dist 有 hidden-import，无需改打包。
+- **前端分批逐批渲染** `coverUris(titles, onBatch)`：每批 40 张、批间 `setTimeout(0)` 让出主线程，
+  单批最大 777ms（首次生成缩略图），不再整页假死；剧集墙传 `onBatch` 回调每批增量重绘，
+  卡片逐批出图；`posterLoadSeq` 竞态守卫保证切页/重载后旧回调不覆盖新状态。其它调用方
+  （媒体库/看过列表/网页搜索/单卡刷新）不传回调，行为不变。
+- 缩略图首次生成约 6 秒摊到 9 批，重启后走磁盘缓存更快。
+
+测试：`tests/test_covers.py::CoverThumbnailTests` 4 例（缩放/缓存失效/路径拒绝/cover_data_uris 用缩略图）、
+`test_poster_watched.py` 前端分批契约 1 例；修掉旧锚点 `coverUris(titles) {` → `coverUris(`。
+增量 **601/601** 全绿，compileall + node --check 通过。
+**需重启应用生效**（当前卡住的旧进程要关掉重开）。

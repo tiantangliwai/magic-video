@@ -321,6 +321,22 @@ class PosterMarkerFrontendTests(unittest.TestCase):
         self.assertIn("setProperty('--poster-cols'", self.js)
         self.assertIn("setProperty('--poster-min', '0px')", self.js)
 
+    def test_cover_uris_batched_and_progressive_paint(self):
+        # 分批取封面：每批 40 张 + 批间让出主线程，避免 300+ 张 base64 卡死 WebView
+        cov_fn = self.js[self.js.index("async function coverUris"):
+                         self.js.index("function invalidateCoverCache")]
+        self.assertIn("const BATCH = 40", cov_fn)
+        self.assertIn("i += BATCH", cov_fn)
+        self.assertIn("new Promise(r => setTimeout(r, 0))", cov_fn)
+        self.assertIn("onBatch(partial)", cov_fn)
+        # 剧集墙传增量回调 + seq 竞态守卫，避免切页后旧回调覆盖新状态
+        load_fn = self.js[self.js.index("async function loadPosterWall"):
+                          self.js.index("// 设定 / 清除单张封面后只刷新这一张卡")]
+        self.assertIn("++posterLoadSeq", load_fn)
+        self.assertIn("seq !== posterLoadSeq", load_fn)
+        self.assertIn("coverUris(titles, partial =>", load_fn)
+        self.assertIn("posterState.covers = partial", load_fn)
+
     def test_source_and_match_filters_in_poster_toolbar(self):
         block = self.js.split("async function renderPosters()", 1)[1].split(
             "// 全盘快搜是左侧独立入口", 1)[0]
@@ -445,7 +461,7 @@ class CoverUriKeyTests(unittest.TestCase):
         cls.js = APP_JS.read_text(encoding="utf-8")
 
     def test_cover_uris_keeps_original_title_as_key(self):
-        block = self.js.split("async function coverUris(titles) {", 1)[1].split(
+        block = self.js.split("async function coverUris(", 1)[1].split(
             "async function invalidateCoverCache", 1)[0]
         # 构造 list 时 map 不再 trim（只 String 化），filter 用 t.trim() 判空
         self.assertIn("map(t => String(t == null ? '' : t))", block)

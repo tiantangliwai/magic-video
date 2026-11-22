@@ -232,6 +232,72 @@ class CoverApiContractTests(IsolatedDbTestCase):
         self.assertIn("es_available", cap)
 
 
+class CoverThumbnailTests(IsolatedDbTestCase):
+    """海报墙缩略图：把 1MB+ 原图压到几十 KB，避免 300+ 张卡跨进程传输卡死 WebView。"""
+
+    def _make_jpeg(self, size=(1200, 1600)):
+        from PIL import Image
+        covers.config.COVER_DIR.mkdir(parents=True, exist_ok=True)
+        img = Image.new("RGB", size, (70, 120, 200))
+        for x in range(0, size[0], 40):
+            for y in range(0, size[1], 40):
+                img.putpixel((min(x, size[0] - 1), min(y, size[1] - 1)),
+                             ((x * 3) % 256, (y * 7) % 256, (x + y) % 256))
+        path = covers.config.COVER_DIR / "big.jpg"
+        img.save(path, "JPEG", quality=95)
+        return path
+
+    def test_thumb_shrinks_image_and_is_data_uri(self):
+        path = self._make_jpeg()
+        uri = covers.thumb_data_uri("big.jpg", path)
+        self.assertTrue(uri.startswith("data:image/jpeg;base64,"))
+        raw = __import__("base64").b64decode(uri.split(",", 1)[1])
+        self.assertLess(len(raw), 60 * 1024, "缩略图应远小于原图")
+        from PIL import Image
+        import io
+        im = Image.open(io.BytesIO(raw))
+        self.assertLessEqual(max(im.size), covers.THUMB_MAX_EDGE)
+        self.assertAlmostEqual(im.size[0] / im.size[1], 1200 / 1600, delta=0.02)
+
+    def test_thumb_cache_reused_and_invalidated_on_change(self):
+        path = self._make_jpeg()
+        covers.thumb_data_uri("big.jpg", path)
+        thumbs = list((covers.config.DATA_DIR / "thumbs").glob("*.jpg"))
+        self.assertEqual(len(thumbs), 1)
+        # 同一张图再取：不新增缩略图文件
+        covers.thumb_data_uri("big.jpg", path)
+        self.assertEqual(len(list((covers.config.DATA_DIR / "thumbs").glob("*.jpg"))), 1)
+        # 原图改内容（mtime/size 变）后签名变化，生成第二份，不复用旧图
+        self._make_jpeg(size=(1000, 1400))
+        import time
+        time.sleep(0.01)
+        path.write_bytes(path.read_bytes() + b"\xff\xd9")
+        covers.thumb_data_uri("big.jpg", path)
+        self.assertEqual(len(list((covers.config.DATA_DIR / "thumbs").glob("*.jpg"))), 2)
+
+    def test_thumb_rejects_path_outside_cover_dir(self):
+        path = self._make_jpeg()
+        out = covers.config.DATA_DIR / "evil.jpg"
+        out.write_bytes(path.read_bytes())
+        with self.assertRaises(ValueError):
+            covers.thumb_data_uri("evil.jpg", out)
+
+    def test_cover_data_uris_uses_thumb(self):
+        from app import api, db
+        path = self._make_jpeg()
+        saved = covers.cache_path("大图测试").name
+        (covers.config.COVER_DIR / saved).write_bytes(path.read_bytes())
+        db.execute(
+            "INSERT INTO subjects(title_cn, cover_local, source, confidence, created_at, updated_at) "
+            "VALUES (?, ?, 'agedm', 0.5, ?, ?)",
+            ("大图测试", saved, "2026-01-01", "2026-01-01"),
+        )
+        out = api.Api().cover_data_uris(["大图测试"])
+        # 真图走缩略图：体积被压下来（原图 > 100KB）
+        self.assertLess(len(out.get("大图测试", "")), 90 * 1024,
+                        "cover_data_uris 应下发缩略图而非原图")
+
+
 class ShortTitleFuzzyTests(IsolatedDbTestCase):
     """短标题封面不能被模糊兜底糊到别的作品（用户 2026-11-19 反馈）。
 

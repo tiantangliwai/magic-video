@@ -2670,9 +2670,18 @@ class Api:
                 if cached and cached[0] == stamp[0] and cached[1] == stamp[1]:
                     out[str(title)] = cached[2]
                     continue
-                mime = mimetypes.guess_type(name)[0] or "image/jpeg"
-                encoded = base64.b64encode(path.read_bytes()).decode("ascii")
-                uri = f"data:{mime};base64,{encoded}"
+                # 缩略图优先：卡片只显示约 150×200px，传原图会让 300+ 张卡的 base64
+                # 累积到 180+ MB，跨进程塞进 WebView 后渲染线程解码卡死。
+                # 生成失败（Pillow 不支持的格式 / 磁盘只读等）降级回原图，行为不变。
+                uri = ""
+                try:
+                    uri = covers.thumb_data_uri(name, path)
+                except Exception:
+                    pass
+                if not uri:
+                    mime = mimetypes.guess_type(name)[0] or "image/jpeg"
+                    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+                    uri = f"data:{mime};base64,{encoded}"
                 _COVER_URI_CACHE[name] = (stamp[0], stamp[1], uri)
                 out[str(title)] = uri
             except Exception:
