@@ -2487,6 +2487,11 @@ class Api:
         settings["potplayer_exists"] = Path(potplayer.potplayer_exe()).exists()
         settings["dictionary"] = metadata.stats()
         settings["obsidian"] = obsidian.status()
+        # 远程 token 不回传明文：只告诉前端「是否已设置」，改动时用占位符保留原值。
+        # （get_settings 也会经 PWA bridge 用，明文下发等于把服务口令送给任何调用方）
+        token = str(settings.get("remote_token") or "")
+        settings["remote_token"] = "********" if token else ""
+        settings["remote_token_set"] = bool(token)
         return settings
 
     def save_settings(self, data: dict) -> dict:
@@ -2513,10 +2518,23 @@ class Api:
             # 播放快捷键绑定与倍速步进：PotPlayer 各版本键位不同，允许在设置里改
             "pot_key_play_pause", "pot_key_stop", "pot_key_faster", "pot_key_slower",
             "pot_key_reset_speed", "pot_key_fullscreen", "pot_speed_step",
+            # iPhone PWA 远程服务：仅桌面设置页可改，手机端 bridge 不暴露 save_settings
+            "remote_port", "remote_bind", "remote_token",
         }
         for key, value in (data or {}).items():
             if key not in allowed:
                 continue
+            if key == "remote_token" and str(value) == "********":
+                continue  # 前端回传的脱敏占位符：保留库里已存的真实 token
+            if key == "remote_port":
+                # 端口必须是 1~65535，非法值忽略，避免写出一个永远起不来的服务
+                try:
+                    port = int(str(value).strip())
+                except (TypeError, ValueError):
+                    continue
+                if not (1 <= port <= 65535):
+                    continue
+                value = port
             if key == "obsidian_folder":
                 try:
                     value = obsidian.safe_folder(str(value))

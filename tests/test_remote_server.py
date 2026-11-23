@@ -1,0 +1,309 @@
+"""iPhone PWA 远程服务层测试。
+
+仓库首个真实本机 socket 集成测试：用 ThreadingHTTPServer 绑定 127.0.0.1:0，
+urllib 显式禁用系统代理访问。所有 DB 操作走临时库（IsolatedDbTestCase），
+db_guard 在测试进程全局生效，绝不会连真实库。
+"""
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from app import config, db
+from app.remote_server import (
+    ALLOWED_METHODS, READ_METHODS, WRITE_METHODS, RemoteConfig,
+    call_api, create_server, report_progress, resolve_video_path, sanitize_app_info,
+)
+from tests.base import IsolatedDbTestCase
+
+ROOT = Path(__file__).resolve().parent.parent
+TOKEN = "test-token-0123456789abcdef"
+
+
+def _opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class PureLogicTests(IsolatedDbTestCase):
+    """不涉及 socket 的纯逻辑：白名单、脱敏、路径安全。"""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = RemoteConfig(token=TOKEN, web_dir=ROOT / "web")
+
+    # --- 认证 ---
+    def test_empty_token_denies_everything(self):
+        self.assertFalse(RemoteConfig(token="").authorized(""))
+        self.assertFalse(RemoteConfig(token="").authorized(TOKEN))
+
+    def test_token_matches_constant_time(self):
+        self.assertTrue(self.remote.authorized(TOKEN))
+        self.assertFalse(self.remote.authorized(TOKEN + "x"))
+        self.assertFalse(self.remote.authorized(""))
+
+    # --- 白名单 ---
+    def test_dangerous_methods_are_not_allowed(self):
+        for name in ("save_settings", "start_daemon", "stop_daemon", "play_file",
+                     "open_panel", "choose_directory", "web_search", "scan_now",
+                     "add_directory", "set_cover", "open_url", "delete_local_files"):
+            self.assertNotIn(name, ALLOWED_METHODS, name)
+
+    def test_read_and_write_lists_disjoint_and_cover_expected(self):
+        self.assertFalse(READ_METHODS & WRITE_METHODS)
+        for name in ("get_stats", "get_watched_list", "get_media_tree", "get_settings"):
+            self.assertIn(name, READ_METHODS)
+        for name in ("update_watched", "watchlist_move", "set_theme"):
+            self.assertIn(name, WRITE_METHODS)
+
+    def test_call_api_rejects_non_whitelisted(self):
+        r = call_api(self.remote, "save_settings", [{"remote_token": "hacked"}])
+        self.assertFalse(r["ok"])
+        self.assertIn("未授权", r["error"])
+
+    def test_call_api_invokes_readonly_method(self):
+        r = call_api(self.remote, "get_stats", [])
+        self.assertTrue(r["ok"])
+        self.assertIn("files", r["result"])
+
+    def test_call_api_bad_args_returns_error_not_raise(self):
+        # get_stats 不接受参数，多传一个会 TypeError，应转成 JSON 错误
+        r = call_api(self.remote, "get_stats", ["extra"])
+        self.assertFalse(r["ok"])
+
+    # --- 脱敏 ---
+    def test_sanitize_app_info_drops_local_paths(self):
+        full = {"version": "0.1.9", "theme": "dark", "poster_columns": 0,
+                "app_dir": "D:/secret", "db_path": "D:/secret/library.db",
+                "potplayer": "D:/tool/PotPlayer.exe", "python": "3.13"}
+        out = sanitize_app_info(full)
+        self.assertEqual(out, {"version": "0.1.9", "theme": "dark", "poster_columns": 0})
+
+    def test_get_settings_masks_remote_token(self):
+        db.set_setting("remote_token", "super-secret-token")
+        settings = self.remote.api.get_settings()
+        self.assertEqual(settings["remote_token"], "********")
+        self.assertTrue(settings["remote_token_set"])
+
+    def test_save_settings_placeholder_keeps_existing_token(self):
+        db.set_setting("remote_token", "super-secret-token")
+        self.remote.api.save_settings({"remote_token": "********"})
+        self.assertEqual(str(db.get_setting("remote_token")), "super-secret-token")
+
+    def test_save_settings_rejects_bad_port(self):
+        self.remote.api.save_settings({"remote_port": 99999})
+        self.assertNotEqual(str(db.get_setting("remote_port", "8765")), "99999")
+
+    # --- 路径安全 ---
+    def test_resolve_video_path_rejects_bad_id(self):
+        for bad in (0, -1, "abc", None):
+            path, err = resolve_video_path(bad)
+            self.assertIsNone(path)
+            self.assertTrue(err)
+
+    def test_resolve_video_path_requires_registered_root(self):
+        # 建一个不在 directories 白名单里的视频文件，必须拒绝
+        media = self.tmp / "outside.mp4"
+        media.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        db.execute(
+            "INSERT INTO media_files(path, filename, status) VALUES (?, ?, 'ready')",
+            (str(media), "outside.mp4"),
+        )
+        fid = db.scalar("SELECT id FROM media_files WHERE path = ?", (str(media),))
+        path, err = resolve_video_path(fid)
+        self.assertIsNone(path)
+        self.assertIn("扫描目录", err)
+
+    def test_resolve_video_path_accepts_registered_root(self):
+        db.execute("INSERT INTO directories(path, enabled) VALUES (?, 1)", (str(self.tmp),))
+        media = self.tmp / "in.mp4"
+        media.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        db.execute(
+            "INSERT INTO media_files(path, filename, status) VALUES (?, ?, 'ready')",
+            (str(media), "in.mp4"),
+        )
+        fid = db.scalar("SELECT id FROM media_files WHERE path = ?", (str(media),))
+        path, err = resolve_video_path(fid)
+        self.assertEqual(path, media.resolve())
+        self.assertEqual(err, "")
+
+
+class ProgressTests(IsolatedDbTestCase):
+    """进度上报语义：防回退、完成清 0、会话、幂等。"""
+
+    def setUp(self):
+        super().setUp()
+        db.execute(
+            "INSERT INTO directories(path, enabled) VALUES (?, 1)", (str(self.tmp),)
+        )
+        media = self.tmp / "ep.mp4"
+        media.write_bytes(b"fake")
+        db.execute(
+            "INSERT INTO media_files(path, filename, status) VALUES (?, ?, 'ready')",
+            (str(media), "ep.mp4"),
+        )
+        self.fid = int(db.scalar("SELECT id FROM media_files WHERE path = ?", (str(media),)))
+
+    def test_first_report_writes_progress_and_session(self):
+        r = report_progress(self.fid, 120000, 1200000, False)
+        self.assertTrue(r["ok"])
+        row = db.row("SELECT * FROM watch_progress WHERE file_id = ?", (self.fid,))
+        self.assertIsNotNone(row)
+        self.assertEqual(int(row["position_ms"]), 120000)
+        self.assertEqual(int(row["duration_ms"]), 1200000)
+        self.assertEqual(int(row["completed"]), 0)
+        n = db.scalar("SELECT COUNT(*) FROM watch_sessions WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(n), 1)
+
+    def test_progress_never_goes_backwards(self):
+        report_progress(self.fid, 300000, 1200000, False)
+        report_progress(self.fid, 100000, 1200000, False)  # 拖回片头
+        row = db.row("SELECT position_ms FROM watch_progress WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(row["position_ms"]), 300000)
+
+    def test_completed_clears_resume_position(self):
+        report_progress(self.fid, 600000, 1200000, True)
+        row = db.row("SELECT position_ms, completed FROM watch_progress WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(row["position_ms"]), 0)
+        self.assertEqual(int(row["completed"]), 1)
+        sess = db.row("SELECT ended_at FROM watch_sessions WHERE file_id = ?", (self.fid,))
+        self.assertIsNotNone(sess["ended_at"])
+
+    def test_short_intro_does_not_create_resume(self):
+        report_progress(self.fid, 5000, 1200000, False)  # 5s < ignore_seconds_at_start 30
+        row = db.row("SELECT position_ms FROM watch_progress WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(row["position_ms"]), 0)
+
+    def test_repeated_report_updates_same_session(self):
+        report_progress(self.fid, 100000, 1200000, False)
+        report_progress(self.fid, 200000, 1200000, False)
+        n = db.scalar("SELECT COUNT(*) FROM watch_sessions WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(n), 1)
+
+    def test_invalid_file_id_rejected(self):
+        self.assertFalse(report_progress("abc", 100, 1000, False)["ok"])
+
+
+class HttpIntegrationTests(IsolatedDbTestCase):
+    """真实 HTTP 往返：认证、bridge、Range 视频、静态资源。"""
+
+    def setUp(self):
+        super().setUp()
+        db.execute("INSERT INTO directories(path, enabled) VALUES (?, 1)", (str(self.tmp),))
+        media = self.tmp / "ep.mp4"
+        self.payload = b"\x00\x00\x00\x18ftypmp42" + b"x" * 4096
+        media.write_bytes(self.payload)
+        db.execute(
+            "INSERT INTO media_files(path, filename, status) VALUES (?, ?, 'ready')",
+            (str(media), "ep.mp4"),
+        )
+        self.fid = int(db.scalar("SELECT id FROM media_files WHERE path = ?", (str(media),)))
+
+        self.server = create_server("127.0.0.1", 0, token=TOKEN, web_dir=ROOT / "web")
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.opener = _opener()
+
+    def tearDown(self):
+        # 必须在 super().tearDown()（还原 config / 清临时目录）之前停服务线程
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+        self.assertFalse(self.thread.is_alive(), "服务线程未退出")
+        super().tearDown()
+
+    def _url(self, path):
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def _post(self, path, payload, token=TOKEN):
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self._url(path), data=data,
+            headers={"Content-Type": "application/json", "X-Magic-Token": token},
+        )
+        return self.opener.open(req, timeout=5)
+
+    def test_static_index_has_pwa_marker(self):
+        with self.opener.open(self._url("/"), timeout=5) as r:
+            html = r.read().decode("utf-8")
+        self.assertIn('name="magic-pwa"', html)
+        self.assertIn("pwa.js", html)
+        self.assertIn("app.js?v=", html)
+
+    def test_static_player_page_public(self):
+        with self.opener.open(self._url("/player.html"), timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("<video", r.read().decode("utf-8"))
+
+    def test_bridge_requires_token(self):
+        req = urllib.request.Request(
+            self._url("/api/bridge"), data=b'{"name":"get_stats","args":[]}',
+            headers={"Content-Type": "application/json", "X-Magic-Token": "wrong"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.opener.open(req, timeout=5)
+        self.assertEqual(cm.exception.code, 401)
+
+    def test_bridge_returns_real_data(self):
+        with self._post("/api/bridge", {"name": "get_stats", "args": []}) as r:
+            body = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(body["ok"])
+        self.assertIn("files", body["result"])
+
+    def test_bridge_rejects_dangerous_method(self):
+        with self._post("/api/bridge", {"name": "start_daemon", "args": []}) as r:
+            body = json.loads(r.read().decode("utf-8"))
+        self.assertFalse(body["ok"])
+
+    def test_bridge_sanitizes_app_info(self):
+        with self._post("/api/bridge", {"name": "get_app_info", "args": []}) as r:
+            body = json.loads(r.read().decode("utf-8"))
+        result = body["result"]
+        self.assertIn("version", result)
+        self.assertNotIn("db_path", result)
+        self.assertNotIn("app_dir", result)
+        self.assertNotIn("potplayer", result)
+
+    def test_report_progress_via_http(self):
+        with self._post("/api/report_progress", {
+                "file_id": self.fid, "position_ms": 100000,
+                "duration_ms": 1200000, "completed": False}) as r:
+            body = json.loads(r.read().decode("utf-8"))
+        self.assertTrue(body["ok"])
+        row = db.row("SELECT position_ms FROM watch_progress WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(row["position_ms"]), 100000)
+
+    def test_video_full_get(self):
+        with self.opener.open(self._url(f"/video/{self.fid}?token={TOKEN}"), timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Accept-Ranges"), "bytes")
+            self.assertEqual(r.read(), self.payload)
+
+    def test_video_range_returns_206(self):
+        req = urllib.request.Request(
+            self._url(f"/video/{self.fid}?token={TOKEN}"),
+            headers={"Range": "bytes=4-11"},
+        )
+        with self.opener.open(req, timeout=5) as r:
+            self.assertEqual(r.status, 206)
+            self.assertEqual(r.headers.get("Content-Range"),
+                             f"bytes 4-11/{len(self.payload)}")
+            self.assertEqual(r.read(), self.payload[4:12])
+
+    def test_video_requires_token(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.opener.open(self._url(f"/video/{self.fid}"), timeout=5)
+        self.assertEqual(cm.exception.code, 401)
+
+    def test_video_rejects_unknown_id(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.opener.open(self._url(f"/video/999999?token={TOKEN}"), timeout=5)
+        self.assertEqual(cm.exception.code, 404)
+
+    def test_cover_rejects_path_traversal(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.opener.open(self._url("/cover/../../secret.jpg"), timeout=5)
+        self.assertEqual(cm.exception.code, 404)

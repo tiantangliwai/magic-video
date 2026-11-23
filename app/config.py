@@ -161,6 +161,13 @@ DEFAULTS = {
     # 默认空（不屏蔽任何路径）。与名称黑名单共用 blacklist_enabled 开关，
     # 只影响展示，不删文件 / 不动播放记录。分隔符同名称词表。
     "video_blacklist_paths": "",
+    # iPhone PWA 远程服务：独立 HTTP 进程，必须由用户显式运行 remote_server.py，
+    # 不随主窗口 / 守护启动。端口 8765；remote_bind 默认 127.0.0.1（仅本机），
+    # 手机要访问需改成 0.0.0.0 或内网 IP，并通过组网隧道进入。
+    # remote_token 留空时服务拒绝启动（命令行 --token 可覆盖）。
+    "remote_port": 8765,
+    "remote_bind": "127.0.0.1",
+    "remote_token": "",
 }
 
 

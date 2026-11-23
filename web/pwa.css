@@ -1,0 +1,64 @@
+/* Magic Video PWA · iPhone 窄屏适配
+ * 只在 ≤640px 生效，桌面 pywebview 窗口（≥800px）完全不受影响。
+ * 原则：侧栏从左侧竖排改为底部横向 tab；内容区占满宽度；控制条折叠换行。
+ */
+@media (max-width: 640px) {
+  html, body { height: 100dvh; }
+  body { overflow: hidden; }
+
+  .app { display: flex; flex-direction: column; height: 100dvh; }
+
+  /* 侧栏 → 底部固定横向可滚动 tab */
+  .sidebar {
+    order: 2;
+    width: 100%;
+    height: auto;
+    flex: none;
+    display: flex;
+    flex-direction: row;
+    gap: 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    border-right: none;
+    border-top: 1px solid var(--border, #3a4150);
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .sidebar::-webkit-scrollbar { display: none; }
+  .sidebar .nav-item,
+  .sidebar nav .nav-item,
+  #mainNav .nav-item {
+    flex: 0 0 auto;
+    min-width: 64px;
+    padding: 8px 10px;
+    font-size: 12px;
+    text-align: center;
+  }
+  .sidebar .brand, .sidebar .side-foot, .sidebar .daemon-status { display: none; }
+
+  /* 主区占满宽度，顶栏瘦身 */
+  .main, .app-main, #main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .topbar { height: auto; min-height: 52px; flex-wrap: wrap; padding: 8px 12px; gap: 6px; }
+  .topbar-right { flex-wrap: wrap; gap: 4px; }
+  .content { padding: 12px 12px 24px; -webkit-overflow-scrolling: touch; }
+
+  /* 顶部播放控制条在手机上隐藏：播放走独立播放页，控制条在那里 */
+  #playerBar { display: none !important; }
+  #embedToggle, #playerChip { display: none !important; }
+
+  /* 卡片墙：手机上默认两列，封面更大；用户仍可用工具栏下拉覆盖 */
+  .poster-grid { grid-template-columns: repeat(var(--poster-cols, 2), minmax(0, 1fr)); gap: 10px; }
+  :root { --poster-min: 0px; }
+
+  /* 表格横向可滚动，不挤压 */
+  table { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+  /* 设置浮层在手机上全屏 */
+  .modal, #settingsModal .modal-card, .settings-shell {
+    width: 100vw !important; max-width: 100vw !important;
+    height: 100dvh !important; max-height: 100dvh !important;
+    border-radius: 0 !important;
+  }
+  .toast { max-width: calc(100vw - 24px); }
+}

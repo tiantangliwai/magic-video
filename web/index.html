@@ -2,7 +2,14 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0c0e14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Magic Video">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
 <title>Magic Video</title>
 <script>
   // 首屏同步预设主题：主题存在 SQLite，JS 要等 IPC 才能读到；
@@ -165,6 +172,9 @@
     <button class="btn btn-sm" data-action="bt-dismiss">知道了</button>
   </div>
 </div>
+<!-- PWA 桥接：必须在 app.js 之前同步加载，浏览器下伪造 window.pywebview.api -->
+<script src="pwa.js"></script>
+<link rel="stylesheet" href="pwa.css">
 <script src="app.js?v=0.1.9"></script>
 </body>
 </html>
