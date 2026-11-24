@@ -3411,10 +3411,16 @@ class Api:
         token = str(db.get_setting("remote_token") or "")
         listening = False
         # 只把「进程活着」作为运行判据；端口探测仅用于提示端口是否被别的程序占用。
-        # 绑定 0.0.0.0 / 内网 IP 时本机连 127.0.0.1 通常也能通，失败不影响主判据。
+        # 按绑定地址选探测目标：IPv4 通配/具体 IP 连 127.0.0.1；IPv6-only 必须连
+        # ::1 或具体 IPv6，否则会误判「端口未监听」。绑定 :: 双栈时 IPv4 也能连，
+        # 但显式用 ::1 更贴合其 IPv6 语义。失败不影响「进程活着」这个主判据。
         if procs:
+            if ":" in bind:
+                probe_host = "::1" if bind == "::" else bind.strip("[]")
+            else:
+                probe_host = "127.0.0.1"
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+                with socket.create_connection((probe_host, port), timeout=0.4):
                     listening = True
             except OSError:
                 pass

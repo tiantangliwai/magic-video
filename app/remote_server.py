@@ -25,6 +25,7 @@ import json
 import mimetypes
 import os
 import re
+import socket
 import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,6 +70,31 @@ PUBLIC_PATHS: frozenset[str] = frozenset({
 })
 
 _TOKEN_RE = re.compile(r"^[0-9a-f]{20}\.jpg$", re.IGNORECASE)
+
+
+def is_ipv6_host(host: str) -> bool:
+    """绑定地址是否为 IPv6（含冒号即视为 IPv6；``::`` / ``::1`` / 具体地址都算）。
+
+    不解析具体合法性（交给 socket 层报错），只用于选 AF_INET6 与 URL 加括号。
+    """
+    return ":" in str(host or "")
+
+
+def format_host_for_url(host: str) -> str:
+    """把绑定地址转成 URL 里的 host 片段：IPv6 必须用方括号包住。
+
+    ``::`` -> ``[::]``；``0.0.0.0`` / ``127.0.0.1`` 原样返回。前端展示与
+    启动日志共用这套规则，避免 IPv6 地址里的冒号被当成端口分隔符。
+    """
+    text = str(host or "")
+    if is_ipv6_host(text) and not text.startswith("["):
+        return f"[{text}]"
+    return text
+
+
+def access_url(host: str, port: int, suffix: str = "/") -> str:
+    """拼出可直接在浏览器打开的 URL（IPv6 已加方括号）。"""
+    return f"http://{format_host_for_url(host)}:{port}{suffix}"
 
 # Safari 常发 Range: bytes=0-（无上界）。若照单全收会把整个 2GB 文件塞进一次响应：
 # 用户一暂停，Safari 停止读 socket，服务线程就卡在 wfile.write()，恢复播放的请求
@@ -611,13 +637,35 @@ class RemoteServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], remote: RemoteConfig):
         self.remote = remote
+        # TCPServer 默认 AF_INET；绑定 :: / ::1 / 具体 IPv6 时必须切到 AF_INET6，
+        # 否则 socket.bind() 直接抛 "Address family for hostname not supported"。
+        self.address_family = socket.AF_INET6 if is_ipv6_host(address[0]) else socket.AF_INET
+        if self.address_family == socket.AF_INET6:
+            # 绑定通配地址 :: 时开双栈，让 IPv4 客户端（127.0.0.1/内网 IP）也能连，
+            # 与 IPv4 侧绑 0.0.0.0 的语义一致；绑 ::1 等具体地址则保持纯 IPv6。
+            # 个别系统不支持切换时静默降级为纯 IPv6，不影响 IPv6 访问。
+            self.ipv6_v6only = False
         super().__init__(address, RemoteHandler)
+
+    def server_bind(self):
+        # Windows 上 IPV6_V6ONLY 默认 1，不开双栈则 IPv4 连不上 ::；在 bind 前
+        # 主动关掉（基类不处理这项），个别系统不支持时静默降级为纯 IPv6。
+        if self.address_family == socket.AF_INET6 and getattr(self, "ipv6_v6only", False) is False:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except OSError:
+                pass
+        super().server_bind()
 
 
 def create_server(host: str = "127.0.0.1", port: int = 8766, *,
                   api: Any | None = None, token: str = "",
                   web_dir: Path | None = None) -> RemoteServer:
-    """工厂函数：测试可在 super().setUp() 之后构造，避免 import 期连真实库。"""
+    """工厂函数：测试可在 super().setUp() 之后构造，避免 import 期连真实库。
+
+    ``host`` 含冒号（``::`` / ``::1`` / 具体 IPv6）时自动用 AF_INET6；``::``
+    默认开双栈，IPv4 与 IPv6 客户端都可访问。
+    """
     return RemoteServer((host, port), RemoteConfig(api=api, token=token, web_dir=web_dir))
 
 
@@ -633,7 +681,12 @@ def serve_forever(host: str | None = None, port: int | None = None,
               file=sys.stderr)
         raise SystemExit(2)
     server = create_server(final_host, final_port, token=final_token)
-    print(f"Magic Video PWA 服务已启动：http://{final_host}:{final_port}")
+    # 绑定 :: 时给一个本机可用的 IPv6 回环地址，比 [::]（通配）更直观；
+    # 其他地址（含 ::1、具体 IPv6、IPv4）直接格式化，IPv6 自动加方括号。
+    display_host = "::1" if final_host.strip() == "::" else final_host
+    print(f"Magic Video PWA 服务已启动：{access_url(display_host, final_port)}")
+    if is_ipv6_host(final_host):
+        print(" 已启用 IPv6；绑定 :: 时同时接受 IPv4 客户端（双栈）。")
     print(" iPhone Safari 打开后「添加到主屏幕」；请只通过组网隧道访问，勿暴露公网。")
     try:
         server.serve_forever()

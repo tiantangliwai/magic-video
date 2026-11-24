@@ -2292,3 +2292,23 @@ WebView，渲染线程被 JSON 解析 + 356 个大图解码占满。卡片实际
 - 测试 `tests/test_subtitle.py` 13 例（同名优先 / 子目录 / 集数惩罚 / 忽略非字幕 / path 穿越 /
   扩展名白名单 / 清场 .off / 前端契约），全部临时文件与隔离库，增量 **629/629** 全绿。
   **需重启应用生效**。
+
+## 66. iPhone PWA 远程服务支持 IPv6 访问（2026-11-25）
+
+用户问「如何开启本地 IPv6 网址」并进一步要求「让 PWA 支持 IPv6 访问」。此前 PWA 远程服务
+（`app/remote_server.py` 的 `ThreadingHTTPServer`）默认只用 `AF_INET`，绑定 `::` / `::1` /
+具体 IPv6 会直接报错；前端显示访问地址与启动日志的 URL 也没给 IPv6 加方括号。
+
+- **服务端**：`RemoteServer.__init__` 用 `is_ipv6_host()`（含冒号即 IPv6）选 `AF_INET6`；
+  在 `server_bind()` 里对 `::` 通配地址主动 `setsockopt(IPPROTO_IPV6, IPV6_V6ONLY, 0)`
+  开双栈（Windows 默认 V6ONLY=1，不开则 IPv4 连不上），绑 `::1`/具体地址保持纯 IPv6，
+  系统不支持切换时静默降级。新增三个纯函数 `is_ipv6_host` / `format_host_for_url`（IPv6 加方括号、
+  已有 `[` 不重复）/ `access_url`，启动日志统一用 `access_url`（绑 `::` 时展示成 `[::1]` 更直观）。
+- **前端**：后台进程页访问地址栏按 `r.bind` 判断——通配 `::` 时本机展示用 `::1`，含冒号的地址
+  自动加方括号再拼 URL；绑定地址输入框 placeholder 与提示补充 `::` / `::1` / 具体 IPv6 说明。
+- **端口探测**：`Api.remote_status` 原来只连 `127.0.0.1`，IPv6-only 绑定会误判「未监听」；
+  改为按 bind 选探测目标（`::`→`::1`、具体 IPv6 去括号、IPv4→`127.0.0.1`）。
+- **测试**：`test_remote_server.py` 加 3 个纯函数用例 + `Ipv6BindingTests`（真实起 `::1` 与 `::`
+  双栈服务 HTTP 往返，无 IPv6 环境自动跳过）+ 3 个静态契约断言。增量 **631/631** 全绿，
+  compileall + `node --check` 通过。文档见 `docs/PWA_DEPLOY.md` §2.1/故障速查。
+  **需重启 PWA 远程服务进程生效**（改了 Python 服务端）。

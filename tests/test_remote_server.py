@@ -7,6 +7,7 @@ db_guard 在测试进程全局生效，绝不会连真实库。
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -15,7 +16,8 @@ from pathlib import Path
 from app import config, db
 from app.remote_server import (
     ALLOWED_METHODS, READ_METHODS, WRITE_METHODS, RemoteConfig,
-    call_api, create_server, report_progress, resolve_video_path, sanitize_app_info,
+    access_url, call_api, create_server, format_host_for_url, is_ipv6_host,
+    report_progress, resolve_video_path, sanitize_app_info,
 )
 from tests.base import IsolatedDbTestCase
 
@@ -33,6 +35,27 @@ class PureLogicTests(IsolatedDbTestCase):
     def setUp(self):
         super().setUp()
         self.remote = RemoteConfig(token=TOKEN, web_dir=ROOT / "web")
+
+    # --- IPv6 绑定地址识别与 URL 格式化 ---
+    def test_is_ipv6_host(self):
+        for host in ("::", "::1", "2408:8207:1::5", "[::1]"):
+            self.assertTrue(is_ipv6_host(host), host)
+        for host in ("", "127.0.0.1", "0.0.0.0", "192.168.1.8", None):
+            self.assertFalse(is_ipv6_host(host), str(host))
+
+    def test_format_host_for_url_brackets_ipv6_only(self):
+        self.assertEqual(format_host_for_url("::"), "[::]")
+        self.assertEqual(format_host_for_url("::1"), "[::1]")
+        self.assertEqual(format_host_for_url("[::1]"), "[::1]")  # 不重复加括号
+        self.assertEqual(format_host_for_url("2408:8207::5"), "[2408:8207::5]")
+        self.assertEqual(format_host_for_url("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(format_host_for_url("0.0.0.0"), "0.0.0.0")
+
+    def test_access_url_formats_ipv4_and_ipv6(self):
+        self.assertEqual(access_url("127.0.0.1", 8766), "http://127.0.0.1:8766/")
+        self.assertEqual(access_url("::1", 8766), "http://[::1]:8766/")
+        self.assertEqual(access_url("::", 8766, suffix="/index.html"),
+                         "http://[::]:8766/index.html")
 
     # --- 认证 ---
     def test_empty_token_denies_everything(self):
@@ -357,6 +380,55 @@ class HttpIntegrationTests(IsolatedDbTestCase):
         self.assertEqual(cm.exception.code, 404)
 
 
+class Ipv6BindingTests(IsolatedDbTestCase):
+    """IPv6 绑定：::1 纯 IPv6、:: 双栈。跳过本机无 IPv6 的环境。"""
+
+    def _ipv6_available(self):
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            sock.bind(("::1", 0))
+            return True
+        except OSError:
+            return False
+        finally:
+            sock.close()
+
+    def setUp(self):
+        super().setUp()
+        if not self._ipv6_available():
+            self.skipTest("本机不支持 IPv6")
+        self.opener = _opener()
+
+    def _start(self, host):
+        server = create_server(host, 0, token=TOKEN, web_dir=ROOT / "web")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self._stop, server, thread)
+        return server, server.server_address[1]
+
+    @staticmethod
+    def _stop(server, thread):
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+    def test_bind_ipv6_loopback_and_serve(self):
+        server, port = self._start("::1")
+        self.assertEqual(server.address_family, socket.AF_INET6)
+        resp = self.opener.open(f"http://[::1]:{port}/manifest.webmanifest", timeout=5)
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(resp.read())
+
+    def test_bind_wildcard_v6_is_dual_stack(self):
+        server, port = self._start("::")
+        self.assertEqual(server.address_family, socket.AF_INET6)
+        # :: 双栈：IPv4 与 IPv6 都应能取到静态资源
+        for url_host in ("127.0.0.1", "[::1]"):
+            resp = self.opener.open(
+                f"http://{url_host}:{port}/manifest.webmanifest", timeout=5)
+            self.assertEqual(resp.status, 200, url_host)
+
+
 class FrontendPwaTests(IsolatedDbTestCase):
     """前端 shim 的关键行为用静态断言锁定（浏览器逻辑无法在 unittest 直接跑）。"""
 
@@ -397,6 +469,23 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn('protocol_version = "HTTP/1.1"', src)
         self.assertIn("MAX_RANGE_BYTES", src)
         self.assertIn("end = min(end, start + MAX_RANGE_BYTES - 1)", src)
+
+    def test_remote_server_selects_ipv6_family_and_dual_stack(self):
+        src = (ROOT / "app" / "remote_server.py").read_text(encoding="utf-8")
+        self.assertIn("import socket", src)
+        self.assertIn("self.address_family = socket.AF_INET6 if is_ipv6_host", src)
+        self.assertIn("socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0", src)
+
+    def test_app_js_brackets_ipv6_in_access_url(self):
+        src = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        # IPv6 地址含冒号，URL 里必须加方括号，否则被当端口分隔符
+        self.assertIn("String(host).includes(':')", src)
+        self.assertIn("r.bind === '::'", src)
+        self.assertIn("host = '::1'", src)
+
+    def test_api_remote_status_probes_ipv6(self):
+        src = (ROOT / "app" / "api.py").read_text(encoding="utf-8")
+        self.assertIn('probe_host = "::1" if bind == "::" else bind.strip("[]")', src)
 
     def test_player_has_stall_recovery_and_subtitle_picker(self):
         src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")

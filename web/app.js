@@ -2535,8 +2535,14 @@ function renderRemoteStatus() {
   const addr = document.getElementById('procRemoteAddr');
   if (addr) {
     if (r.running && r.listening) {
-      const host = (!r.bind || r.bind === '0.0.0.0') ? location.hostname || '127.0.0.1' : r.bind;
-      addr.textContent = `http://${host}:${r.port}/?token=在手机端输入`;
+      const wildcard = !r.bind || r.bind === '0.0.0.0' || r.bind === '::';
+      let host = wildcard ? (location.hostname || '127.0.0.1') : r.bind;
+      // 绑通配 :: 时本机访问用 ::1，比 [::] 更直观（与后端启动日志一致）
+      if (wildcard && host === '::') host = '::1';
+      // IPv6 地址里的冒号会被当成端口分隔符，URL 里必须用方括号包住
+      const urlHost = String(host).includes(':') && !String(host).startsWith('[')
+        ? `[${host}]` : host;
+      addr.textContent = `http://${urlHost}:${r.port}/?token=在手机端输入`;
     } else {
       addr.textContent = r.token_set ? '启动后显示访问地址' : '请先设置访问口令';
     }
@@ -2614,12 +2620,13 @@ async function renderProcesses() {
         <div class="proc-line"><span class="label">运行状态</span><span class="value" id="procRemoteState">检测中…</span></div>
         <div class="proc-line"><span class="label">访问地址</span><span class="value mono" id="procRemoteAddr">—</span></div>
         <div class="proc-line"><span class="label">访问口令</span><span class="value" id="procRemoteTokenHint">—</span></div>
-        <div class="field" style="margin-top:10px"><label>端口 / 绑定地址</label>
+          <div class="field" style="margin-top:10px"><label>端口 / 绑定地址</label>
           <div class="field-inline">
             <input class="input" id="procRemotePort" type="number" min="1" max="65535" placeholder="8766" style="flex:0 0 90px">
-            <input class="input" id="procRemoteBind" type="text" placeholder="0.0.0.0" style="flex:1 1 0">
+            <input class="input" id="procRemoteBind" type="text" placeholder="0.0.0.0 或 ::" style="flex:1 1 0">
           </div>
-          <div class="tip">手机要访问请填 0.0.0.0（默认仅本机 127.0.0.1）。改完先点「保存配置」。</div>
+          <div class="tip">默认 127.0.0.1 仅本机；手机要访问填 0.0.0.0（IPv4 全部网卡）或 ::（IPv6 全部网卡，同时兼容 IPv4）。
+            只走 IPv6 可填 ::1（本机）或具体 IPv6 地址。改完先点「保存配置」。</div>
         </div>
         <div class="field"><label>访问口令</label>
           <input class="input" id="procRemoteToken" type="password" placeholder="留空表示不修改" autocomplete="new-password">
