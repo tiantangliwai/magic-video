@@ -679,6 +679,30 @@ def work_title_from_filename(title, episode_no=None) -> str:
     return clean_watched_title(_strip_episode_suffix(text, episode_no))
 
 
+def episode_from_filename(title, episode_no=None) -> int | None:
+    """取 media_files 的集号：字段有值直接用，否则从文件名方括号兜底。
+
+    老库这一批（BRACKET_EP_RE 引入前扫的）``episode_no`` 是 NULL，同步算
+    ``episode_from/to`` 就整段空白。文件名里的 ``[01]`` / ``[02]`` 是真实集号，
+    用 :data:`_RELEASE_BRACKET_RE` 逐段挑**纯数字**段（排除 ``[PV]``、``[1080P]``、
+    ``[BDRip]`` 这类标记），只认一个，取不到就返回 None 保持原行为。
+
+    优先级：字段值 > 文件名方括号数字。绝不猜范围区间（如 ``[01-12]``）。
+    """
+    if episode_no is not None:
+        try:
+            return int(episode_no)
+        except (TypeError, ValueError):
+            pass
+    text = str(title or "").strip()
+    found = [
+        int(m.group(1))
+        for m in _RELEASE_BRACKET_RE.finditer(text)
+        if _RELEASE_EP_SEG_RE.fullmatch(m.group(1).strip())
+    ]
+    return found[0] if len(found) == 1 else None
+
+
 def _merge_playback_duplicates() -> int:
     """合并旧版「每集一条」的 playback 记录，返回删除的重复行数（幂等）。
 
@@ -781,7 +805,10 @@ def sync_watched_from_progress(only_titles=None, *, merge_duplicates: bool = Tru
         if _sync_key(title, season) in ignored_keys:
             ignored += 1
             continue
-        ep = item.get("episode_no")
+        # 集号优先用字段；老库字段为 NULL 时从 filename 的 [01] 方括号兜底，
+        # 否则整部 12 集 ep 全是 None → 写库区间空白。用 filename 而非 base：
+        # base 可能已被归一成作品名（丢了集号段）。
+        ep = episode_from_filename(item.get("filename"), item.get("episode_no"))
         cn = (item.get("title_cn") or "").strip()
         if title != clean_watched_title(_strip_episode_suffix(base, item.get("episode_no"))):
             # base 是发布组文件名 → title 已剥出作品名；title_cn 不能继续存整串，
@@ -809,7 +836,7 @@ def sync_watched_from_progress(only_titles=None, *, merge_duplicates: bool = Tru
         title, cn, season = bucket["title"], bucket["cn"], bucket["season"]
         lo, hi = bucket["ep_min"], bucket["ep_max"]
         existing = db.rows(
-            "SELECT id, episode_from, episode_to FROM watched_list "
+            "SELECT id, source, episode_from, episode_to FROM watched_list "
             "WHERE (lower(title) = lower(?) OR lower(COALESCE(title_cn,'')) = lower(?)) "
             "AND COALESCE(NULLIF(season_no, 0), 1) = ? ORDER BY id ASC",
             (title, cn, _season_key(season)),
@@ -817,8 +844,18 @@ def sync_watched_from_progress(only_titles=None, *, merge_duplicates: bool = Tru
         if existing:
             target = existing[0]
             old_lo, old_hi = target.get("episode_from"), target.get("episode_to")
-            if old_lo is None and old_hi is None:      # 整部行已覆盖
-                covered += 1
+            if old_lo is None and old_hi is None:
+                # 整部行：手动导入的 NULL 区间表示「整部看过」，覆盖一切、保持不动；
+                # 但 playback 行的 NULL 是老库没解析出集号的空白，本批能算出集号
+                # 就要回填，否则用户再点同步也永远是空白（这次用户报的问题）。
+                if (str(target.get("source") or "") == "playback" and lo is not None):
+                    db.execute(
+                        "UPDATE watched_list SET episode_from = ?, episode_to = ? WHERE id = ?",
+                        (lo, hi if hi is not None else lo, target["id"]),
+                    )
+                    updated += 1
+                else:
+                    covered += 1
                 continue
             new_lo = lo if old_lo is None else (old_lo if lo is None else min(int(old_lo), int(lo)))
             new_hi = hi if old_hi is None else (old_hi if hi is None else max(int(old_hi), int(hi)))

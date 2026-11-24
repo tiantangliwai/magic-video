@@ -6,6 +6,22 @@ import unittest
 from app import importer
 
 W = importer.work_title_from_filename
+E = importer.episode_from_filename
+
+
+class EpisodeFromFilenameTests(unittest.TestCase):
+    def test_bracket_number_used_when_field_null(self):
+        name = "[DBD-Raws][家里蹲吸血姬的苦闷][06][1080P][BDRip][HEVC-10bit][FLAC].mkv"
+        self.assertEqual(E(name, None), 6)
+
+    def test_field_takes_priority(self):
+        self.assertEqual(E("[DBD-Raws][片名][01][1080P].mkv", 3), 3)
+
+    def test_range_bracket_not_parsed(self):
+        self.assertIsNone(E("[DBD-Raws][片名][01-12TV全集][1080P].mkv", None))
+
+    def test_no_number_returns_none(self):
+        self.assertIsNone(E("Show Movie.mkv", None))
 
 
 class ReleaseTitleTests(unittest.TestCase):

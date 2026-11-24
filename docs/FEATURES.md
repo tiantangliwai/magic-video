@@ -752,8 +752,9 @@ web/app.js::loadFileList()  (view_mode != 'flat')
 | 23-A7 | **季号折算**：目录名没有季标记时扫描出的 `season_no` 是 NULL，与老数据里的 `1` 视为同一季（`_season_key`）。同一部剧不会因为「目录名有没有季标记」而在看过的列表里留下两行「3-12」 |
 | 23-A8 | 真正的第 2 季（`season_no=2`）不参与折算，绝不与第 1 季合并；入库仍按原值存（NULL 就是不显示季） |
 | 23-A9 | **发布组文件名按作品归一**：老库 `media_files` 的 `title_guess/title_cn` 存整串 `[DBD-Raws][家里蹲吸血姬的苦闷][01][1080P][BDRip][HEVC-10bit][FLAC]`、集号 NULL。同步前用 `importer.work_title_from_filename()` 从方括号里挑出中文作品名，`01/02` 各集归到同一部 → 只插 1 行，`title/title_cn` 都写干净作品名；已落库的整串 `playback` 重复行在下一次打开列表时自动合并并归一标题（`match_by='user'` 的手改行不覆盖）。作品名自带单个方括号、纯英文番、标题内数字如「魔王2099」均不误拆 |
+| 23-A10 | **NULL 集号从文件名兜底、空白区间可回填**：同一批老库 `media_files.episode_no` 也是 NULL，同步算区间时若只信字段值会得到全 NULL（列表集数范围空白）。`importer.episode_from_filename()` 在字段为空时从文件名**唯一一个纯数字方括号段**取集号（`[01-12]` 范围段 / 多个数字段 / 无数字都不猜），字段值优先。第二遍合并对 `source='playback'` 且区间为 NULL 的旧行，用本批算出的集号**回填**区间（否则「NULL=整部覆盖」分支会让它永远空白）；手动导入的整部行（source=manual）NULL 区间仍表示「整部看过」，不被回填 |
 
-对应测试：`tests/test_sync_dedupe.py`（13 个用例）、`tests/test_release_title.py`（7 个用例）、`tests/test_watched_cleanup.py::SyncFromProgressTests`（含季号折算三条）；`tests/test_watched_folders.py` 的同步规模用例已按新语义更新（3 集→1 行，匹配仍只扫一次索引）。
+对应测试：`tests/test_sync_dedupe.py`（16 个用例）、`tests/test_release_title.py`（11 个用例）、`tests/test_watched_cleanup.py::SyncFromProgressTests`（含季号折算三条）；`tests/test_watched_folders.py` 的同步规模用例已按新语义更新（3 集→1 行，匹配仍只扫一次索引）。
 
 ### 23-B 视频黑名单（设置页，默认开启）
 

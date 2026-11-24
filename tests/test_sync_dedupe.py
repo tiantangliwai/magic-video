@@ -160,6 +160,49 @@ class SyncDedupeTests(IsolatedDbTestCase):
         self.assertEqual(result["merged"], 1)
         self.assertEqual(rows[0]["title"], "家里蹲吸血姬的苦闷")
 
+    def test_null_episode_field_fills_range_from_filename(self):
+        """老库 episode_no 为 NULL：从文件名 [01] 兜底算出区间，不再空白。"""
+        for ep in (1, 3, 6):
+            name = f"[DBD-Raws][家里蹲吸血姬的苦闷][{ep:02d}][1080P][BDRip][HEVC-10bit][FLAC]"
+            self._completed(name + ".mkv", name)   # episode_no 默认 None
+        result = self.api.sync_watched_from_history()
+        rows = self._rows()
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["title"], "家里蹲吸血姬的苦闷")
+        self.assertEqual((rows[0]["episode_from"], rows[0]["episode_to"]), (1, 6))
+
+    def test_existing_playback_null_range_is_backfilled(self):
+        """已落库的 playback NULL 行，下次同步拿到集号要回填（用户报的场景）。"""
+        name = "[DBD-Raws][家里蹲吸血姬的苦闷][01][1080P][BDRip][HEVC-10bit][FLAC]"
+        db.execute(
+            "INSERT INTO watched_list(title, title_cn, source, match_by) "
+            "VALUES (?, ?, 'playback', 'native')", (name, name),
+        )
+        for ep in (1, 2, 6):
+            fname = name.replace("[01]", f"[{ep:02d}]")
+            self._completed(fname + ".mkv", fname)
+        result = self.api.sync_watched_from_history()
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(result["updated"], 1)
+        self.assertEqual((rows[0]["episode_from"], rows[0]["episode_to"]), (1, 6))
+
+    def test_manual_whole_series_null_range_stays_untouched(self):
+        """手动导入的整部行（source=manual）NULL 区间表示「整部看过」，不被回填。"""
+        db.execute(
+            "INSERT INTO watched_list(title, title_cn, source) VALUES (?, ?, 'manual')",
+            ("家里蹲吸血姬的苦闷", "家里蹲吸血姬的苦闷"),
+        )
+        name = "[DBD-Raws][家里蹲吸血姬的苦闷][01][1080P]"
+        self._completed(name + ".mkv", name)
+        result = self.api.sync_watched_from_history()
+        rows = self._rows()
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["episode_from"])
+        self.assertIsNone(rows[0]["episode_to"])
+        self.assertEqual(result["added"], 0)
+
     def test_release_bracket_user_renamed_row_keeps_its_title(self):
         """用户手改过标题（match_by=user）的行不因合并被覆盖。"""
         db.execute(
