@@ -351,3 +351,20 @@ class FrontendPwaTests(IsolatedDbTestCase):
     def test_player_has_landscape_fullscreen_rule(self):
         src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
         self.assertIn("orientation: landscape", src)
+
+    def test_player_probes_video_info_and_handles_transcode(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        # 必须先用 /api/video_info 探测能否直传，不能盲目塞 /video/<id>
+        self.assertIn("/api/video_info?id=", src)
+        self.assertIn("j.direct", src)
+        # 需转码时要 POST 触发 + 轮询状态
+        self.assertIn("/api/transcode", src)
+        self.assertIn("st.state === 'ready'", src)
+        self.assertIn("setTimeout", src)
+
+    def test_player_shows_precise_error_codes(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        # 回归：原来所有错误都显示同一句模糊提示，掩盖真实状态码
+        self.assertIn("v.error.code", src)
+        self.assertIn("r.status === 401", src)
+        self.assertIn("解码失败", src)

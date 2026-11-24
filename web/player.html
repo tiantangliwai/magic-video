@@ -14,20 +14,24 @@
   header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 44px; flex: none; }
   header a { color: #8ea2ff; text-decoration: none; font-size: 14px; flex: none; padding: 6px 4px; }
   header .title { flex: 1; min-width: 0; font-size: 14px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* 竖屏：16:9 画面居中，上下留黑边但不再让页面出现半截空白；
-     横屏（视口变矮变宽）时让视频吃满高度，用满灵动岛以外的区域。 */
-  .video-frame { flex: none; display: flex; align-items: center; justify-content: center; background: #000; }
+  .video-frame { flex: none; display: flex; align-items: center; justify-content: center; background: #000; min-height: 80px; }
   video { width: 100%; max-height: 62vh; background: #000; display: block; object-fit: contain; }
+  .stage { padding: 14px 16px; font-size: 13px; line-height: 1.6; }
+  .stage .name { color: #e8eaf0; font-weight: 600; margin-bottom: 8px; word-break: break-all; }
+  .stage .msg { color: #9aa3b5; }
+  .bar { height: 6px; border-radius: 3px; background: #232838; overflow: hidden; margin-top: 10px; display: none; }
+  .bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg,#5b6ee1,#8ea2ff); transition: width .4s; }
+  .err { color: #ff8a8a !important; }
+  .btn { display: inline-block; margin-top: 10px; padding: 8px 16px; border: 1px solid #3a4260;
+    border-radius: 8px; color: #cdd4ff; font-size: 13px; background: #1a1f2e; }
+  .status { padding: 0 16px 14px; font-size: 12px; min-height: 18px; color: #6f7a90; }
   @media (orientation: landscape) and (max-height: 500px) {
     .wrap { height: 100dvh; padding: env(safe-area-inset-left) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-top); }
     header { padding: 4px 12px; min-height: 32px; }
     .video-frame { flex: 1; min-height: 0; }
     video { max-height: none; height: 100%; }
-    .hint, .status { display: none; }
+    .stage, .status { display: none; }
   }
-  .hint { padding: 12px 16px; font-size: 13px; line-height: 1.6; color: #9aa3b5; }
-  .status { padding: 0 16px 12px; font-size: 12px; min-height: 18px; color: #6f7a90; }
-  .err { color: #ff8a8a; }
 </style>
 </head>
 <body>
@@ -37,7 +41,12 @@
     <span class="title" id="title">正在载入…</span>
   </header>
   <div class="video-frame"><video id="v" controls playsinline webkit-playsinline preload="metadata"></video></div>
-  <div class="hint" id="hint">点按画面开始播放 · 拖动进度条可跳转 · 退出后自动记录断点</div>
+  <div class="stage" id="stage">
+    <div class="name" id="fname">正在准备视频…</div>
+    <div class="msg" id="msg">正在检测视频格式，请稍候</div>
+    <div class="bar" id="bar"><i id="barFill"></i></div>
+    <div class="btn" id="retry" style="display:none">重新准备</div>
+  </div>
   <div class="status" id="status"></div>
 </div>
 <script>
@@ -45,40 +54,149 @@
   'use strict';
   var qs = new URLSearchParams(location.search);
   var id = parseInt(qs.get('id') || '0', 10);
-  // 与主界面一致：URL > localStorage > sessionStorage（iOS 主屏冷启动会丢 URL 参数）
   var token = qs.get('token') || localStorage.getItem('mv_token') || sessionStorage.getItem('mv_token') || '';
   if (token) { localStorage.setItem('mv_token', token); sessionStorage.setItem('mv_token', token); }
   var v = document.getElementById('v');
+  var stage = document.getElementById('stage');
+  var fname = document.getElementById('fname');
+  var msg = document.getElementById('msg');
+  var bar = document.getElementById('bar');
+  var barFill = document.getElementById('barFill');
+  var retry = document.getElementById('retry');
   var statusEl = document.getElementById('status');
   var titleEl = document.getElementById('title');
   var backEl = document.getElementById('back');
   if (token) backEl.href = '/?token=' + encodeURIComponent(token);
 
   if (!id || !token) {
-    statusEl.className = 'status err';
-    statusEl.textContent = '缺少播放参数或访问口令，请从应用内重新打开。';
+    fname.textContent = '缺少参数';
+    msg.className = 'msg err';
+    msg.textContent = '缺少播放参数或访问口令，请从应用内重新打开。';
     return;
   }
 
-  v.src = '/video/' + id + '?token=' + encodeURIComponent(token);
+  function api(path, opts) {
+    opts = opts || {};
+    opts.headers = opts.headers || {};
+    opts.headers['X-Magic-Token'] = token;
+    return fetch(path, opts).then(function (r) {
+      return r.text().then(function (t) {
+        var j = null; try { j = JSON.parse(t); } catch (e) {}
+        return { status: r.status, json: j };
+      });
+    });
+  }
 
-  // 断点续播：优先读上次 HTTP 服务记录的 position_ms（守护也在写同一张表）。
-  fetch('/api/bridge', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Magic-Token': token },
-    body: JSON.stringify({ name: 'get_continue_watching', args: [200] })
-  }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-    if (!j || !j.ok) return;
-    var rows = j.result || [];
-    for (var i = 0; i < rows.length; i++) {
-      if (Number(rows[i].file_id) === id) {
-        titleEl.textContent = rows[i].work_title || rows[i].display_title || titleEl.textContent;
-        break;
+  var pollTimer = null;
+  var resumeMs = 0;
+
+  // 读本机已记录的断点（守护 / 桌面端 / 本播放页共用同一张表）
+  function loadResume() {
+    return api('/api/bridge', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'get_continue_watching', args: [500] })
+    }).then(function (r) {
+      var rows = (r.json && r.json.ok && r.json.result) || [];
+      for (var i = 0; i < rows.length; i++) {
+        if (Number(rows[i].file_id) === id) {
+          resumeMs = Number(rows[i].position_ms || 0);
+          var t = rows[i].work_title || rows[i].display_title || rows[i].filename;
+          if (t) { titleEl.textContent = t; fname.textContent = t; }
+          break;
+        }
       }
-    }
-  }).catch(function () {});
+    }).catch(function () {});
+  }
 
-  // 进度上报：每 5 秒一次，且只在位置变化时写；用 sendBeacon 保证切后台也能落库。
+  function setError(text) {
+    msg.className = 'msg err';
+    msg.textContent = text;
+    bar.style.display = 'none';
+    retry.style.display = 'inline-block';
+  }
+
+  function play(url) {
+    stage.style.display = 'none';
+    v.style.display = 'block';
+    v.src = url;
+    v.load();
+    // 断点续播：元数据出来后 seek（避免片头 30s 保护区间）
+    v.addEventListener('loadedmetadata', function onMeta() {
+      v.removeEventListener('loadedmetadata', onMeta);
+      if (resumeMs > 30000 && isFinite(v.duration) && resumeMs < v.duration * 1000 * 0.95) {
+        try { v.currentTime = resumeMs / 1000; } catch (e) {}
+      }
+    });
+    v.play().catch(function () { statusEl.textContent = '点按画面开始播放'; });
+  }
+
+  function checkInfo() {
+    return api('/api/video_info?id=' + id).then(function (r) {
+      if (r.status === 401) { setError('访问口令已失效，请返回首页重新输入。'); return null; }
+      var j = r.json;
+      if (!j || !j.ok) { setError((j && j.error) || '读取视频信息失败（HTTP ' + r.status + '）'); return null; }
+      if (j.filename) { fname.textContent = j.filename; }
+      return j;
+    }).catch(function (e) {
+      setError('连接服务失败：' + (e && e.message ? e.message : e));
+      return null;
+    });
+  }
+
+  function onTranscodeState(st) {
+    if (!st) return;
+    if (st.state === 'ready') {
+      barFill.style.width = '100%';
+      msg.textContent = '准备完成，开始播放';
+      play('/video/' + id + '?token=' + encodeURIComponent(token));
+      return;
+    }
+    if (st.state === 'failed') {
+      setError('转码失败：' + (st.error || '未知错误') + '。请确认本机 ffmpeg 可用。');
+      return;
+    }
+    // idle / transcoding
+    msg.className = 'msg';
+    if (st.state === 'idle') {
+      msg.textContent = '这是 Safari 不支持的格式（如 MKV/H265），正在准备转码…';
+      api('/api/transcode', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file_id: id })
+      }).then(function (r) {
+        if (r.status === 401) setError('访问口令已失效，请返回首页重新输入。');
+        else if (r.json && r.json.ok === false && r.json.state === 'failed') setError('转码失败：' + (r.json.error || ''));
+      }).catch(function () {});
+    } else {
+      msg.textContent = '正在转码（' + (st.encoder === 'nvenc' ? '显卡加速' : 'CPU') + '），首次播放需要等待，之后会缓存秒开…';
+      bar.style.display = 'block';
+      barFill.style.width = (st.progress || 0) + '%';
+    }
+    pollTimer = setTimeout(function () { checkInfo().then(function (j) {
+      if (j && j.transcode) onTranscodeState(j.transcode);
+    }); }, 1500);
+  }
+
+  function start() {
+    loadResume();
+    checkInfo().then(function (j) {
+      if (!j) return;
+      if (j.direct) {
+        play('/video/' + id + '?token=' + encodeURIComponent(token));
+      } else {
+        onTranscodeState(j.transcode);
+      }
+    });
+  }
+
+  retry.addEventListener('click', function () {
+    if (pollTimer) clearTimeout(pollTimer);
+    retry.style.display = 'none';
+    msg.className = 'msg';
+    msg.textContent = '正在重试…';
+    start();
+  });
+
+  // 进度上报：每 5 秒，位置变化才写；sendBeacon 保证切后台也落库。
   var lastSent = 0;
   var timer = null;
   function report(force) {
@@ -91,24 +209,25 @@
       duration_ms: Math.floor(v.duration * 1000),
       completed: !!(v.duration && v.currentTime / v.duration >= 0.95)
     });
-    var url = '/api/report_progress?token=' + encodeURIComponent(token);
-    if (navigator.sendBeacon) {
-      navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
-    } else {
-      fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload })
-        .catch(function () {});
-    }
+    api('/api/report_progress?token=' + encodeURIComponent(token), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload
+    }).catch(function () {});
   }
   function stop() { if (timer) { clearInterval(timer); timer = null; } }
   v.addEventListener('play', function () { if (!timer) timer = setInterval(function () { report(false); }, 5000); });
   v.addEventListener('pause', function () { report(true); stop(); });
   v.addEventListener('ended', function () { report(true); stop(); statusEl.textContent = '已看完，断点已清零。'; });
   v.addEventListener('pagehide', function () { report(true); stop(); });
-  document.addEventListener('visibilitychange', function () { if (document.hidden) { report(true); } });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) report(true); });
   v.addEventListener('error', function () {
-    statusEl.className = 'status err';
-    statusEl.textContent = '视频加载失败：可能是格式不受 Safari 支持（MKV/RMVB 等需服务端转码，将在下一步支持），或断点服务未连通。';
+    var code = v.error && v.error.code;
+    var detail = code === 4 ? '文件不存在或路径失效' :
+                 code === 3 ? '解码失败（文件损坏或编码不支持）' :
+                 code === 2 ? '网络中断' : '未知解码错误';
+    setError('视频加载失败：' + detail + '。若持续失败，请返回首页用浏览器打开同地址确认网络。');
   });
+
+  start();
 })();
 </script>
 </body>

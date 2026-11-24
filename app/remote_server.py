@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import config, db, file_ops
+from . import config, db, file_ops, transcoder
 
 # 方法白名单（名字必须精确存在于 Api 上）。分只读与写两类，便于审计。
 # 只列「不涉及窗口 / 原生 / 网络 / 进程」的方法。
@@ -305,6 +305,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 return self._bridge(query)
             if path == "/api/report_progress" and self.command == "POST":
                 return self._progress(query)
+            if path == "/api/video_info" and self.command == "GET":
+                return self._video_info(query)
+            if path == "/api/transcode" and self.command == "POST":
+                return self._transcode(query)
             m = re.fullmatch(r"/video/(\d+)", path)
             if m and self.command in ("GET", "HEAD"):
                 return self._video(int(m.group(1)), query, head)
@@ -351,6 +355,52 @@ class RemoteHandler(BaseHTTPRequestHandler):
         )
         self._json(result)
 
+    def _video_info(self, query: dict[str, list[str]]) -> None:
+        """探测某文件能否在 Safari 直传，否则给出转码状态。前端据此决定播放策略。"""
+        if not self._require_auth(query):
+            return
+        try:
+            fid = int((query.get("id") or ["0"])[0])
+        except (TypeError, ValueError):
+            return self._error(HTTPStatus.BAD_REQUEST, "id 非法")
+        target, err = resolve_video_path(fid)
+        if target is None:
+            return self._json({"ok": False, "error": err})
+        row = db.row("SELECT filename, duration_ms FROM media_files WHERE id = ?", (fid,)) or {}
+        direct = not transcoder.needs_transcode(target)
+        payload: dict[str, Any] = {
+            "ok": True, "file_id": fid,
+            "filename": row.get("filename") or target.name,
+            "duration_ms": int(row.get("duration_ms") or 0),
+            "direct": direct,
+            "mime": "video/mp4" if direct else "video/mp4",
+            "transcode": None,
+        }
+        if not direct:
+            state = transcoder.job_status(fid)
+            payload["transcode"] = state
+            # 后端探测到源文件需要转码但未开始时，不在 GET 里自动启动（GET 应无副作用），
+            # 由前端拿到状态后显式 POST /api/transcode 触发。
+        self._json(payload)
+
+    def _transcode(self, query: dict[str, list[str]]) -> None:
+        """显式触发/查询转码。POST 有副作用，前端确认要播该文件时才调用。"""
+        if not self._require_auth(query):
+            return
+        body = self._read_json()
+        try:
+            fid = int(body.get("file_id") or (query.get("id") or ["0"])[0])
+        except (TypeError, ValueError):
+            return self._error(HTTPStatus.BAD_REQUEST, "file_id 非法")
+        target, err = resolve_video_path(fid)
+        if target is None:
+            return self._error(HTTPStatus.NOT_FOUND, err)
+        if not transcoder.needs_transcode(target):
+            return self._json({"ok": True, "state": "direct", "progress": 100})
+        row = db.row("SELECT duration_ms FROM media_files WHERE id = ?", (fid,)) or {}
+        state = transcoder.ensure_transcoded(fid, str(target), int(row.get("duration_ms") or 0))
+        self._json({"ok": state["state"] != "failed", **state})
+
     def _static(self, path: str, head: bool) -> None:
         rel = "index.html" if path == "/" else path.lstrip("/")
         target = (self.remote.web_dir / rel).resolve(strict=False)
@@ -383,8 +433,22 @@ class RemoteHandler(BaseHTTPRequestHandler):
         target, err = resolve_video_path(file_id)
         if target is None:
             return self._error(HTTPStatus.NOT_FOUND, err)
+        # Safari 播不了 MKV/老格式：若已有转码缓存，改送缓存的 H264/AAC MP4；
+        # 否则返回 409 + 状态，前端据此触发转码并轮询。
+        if transcoder.needs_transcode(target):
+            cached = transcoder.cache_file(file_id)
+            if not cached.is_file():
+                state = transcoder.job_status(file_id)
+                self.send_response(HTTPStatus.CONFLICT)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if not head:
+                    self.wfile.write(_json_bytes({"ok": False, "need_transcode": True, **state}))
+                return
+            target = cached
         size = target.stat().st_size
-        ctype = mimetypes.guess_type(str(target))[0] or "video/mp4"
+        ctype = "video/mp4"  # 直传或转码缓存都是 MP4 容器
         range_header = self.headers.get("Range", "")
         start, end = 0, size - 1
         partial = False
@@ -403,6 +467,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 if start >= size or start > end:
                     self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                     self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 end = min(end, size - 1)
