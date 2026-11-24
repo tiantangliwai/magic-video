@@ -7,6 +7,10 @@
  *
  * 必须在 app.js 之前同步加载（index.html 中用普通 <script>，无 defer/async）：
  * app.js:3941 在 apiReady() 为真时立即 init()，所以这里要同步把 api 建好。
+ *
+ * token 存储：iOS「添加到主屏幕」从主屏图标冷启动会丢掉 URL 的 ?token=，
+ * 且 sessionStorage 在新会话里是空的——所以必须持久化到 localStorage，
+ * 并在缺失/失效时弹出登录框让用户重新输入（见 showTokenGate）。
  */
 (function () {
   'use strict';
@@ -15,9 +19,19 @@
   if (document.querySelector('meta[name="magic-pwa"]') === null) return;
   if (window.pywebview && window.pywebview.api && !window.__MAGIC_PWA_SERVED__) return;
 
+  var TOKEN_KEY = 'mv_token';
   var qs = new URLSearchParams(location.search);
-  var token = qs.get('token') || sessionStorage.getItem('mv_token') || '';
-  if (qs.get('token')) sessionStorage.setItem('mv_token', token);
+  // 优先级：URL > localStorage（跨冷启动持久）> sessionStorage（旧版本兼容）
+  var token = qs.get('token') || localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || '';
+  if (qs.get('token')) {
+    localStorage.setItem(TOKEN_KEY, token);
+    sessionStorage.setItem(TOKEN_KEY, token);
+    // 去掉地址栏里的 token，避免截图/分享泄露；reload 后由上面的 localStorage 恢复。
+    try {
+      var clean = location.pathname + (qs.get('theme') ? '?theme=' + encodeURIComponent(qs.get('theme')) : '');
+      history.replaceState(null, '', clean);
+    } catch (e) { /* 某些 WebView 禁用 replaceState，忽略即可 */ }
+  }
   window.__MV_TOKEN = token;
 
   // 首屏主题：URL 参数优先，其次上次会话里保存的，避免闪白。
@@ -30,6 +44,64 @@
   var unsupported = function (name) {
     return Promise.resolve({ ok: false, error: 'iPhone 上暂不支持：' + name });
   };
+
+  // 缺失 / 失效的口令：弹出登录框，输入正确后写入 localStorage 并刷新。
+  // 关键：不要静默 resolve({ok:false})——app.js 读路径不检查 .ok，会把它当数据
+  // 读出 undefined，再由 num(v||0) 把首页统计全部归零（用户报的「数据全是 0」）。
+  function showTokenGate(message) {
+    if (document.getElementById('mvTokenGate')) {
+      var hint = document.getElementById('mvTokenErr');
+      if (hint) hint.textContent = message || '';
+      return;
+    }
+    var wrap = document.createElement('div');
+    wrap.id = 'mvTokenGate';
+    wrap.setAttribute('style', 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;' +
+      'justify-content:center;padding:24px;background:rgba(12,14,20,.97);color:#e8eaf0;' +
+      'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif');
+    wrap.innerHTML =
+      '<div style="width:100%;max-width:360px">' +
+      '<div style="font-size:22px;font-weight:700;margin-bottom:6px">Magic Video</div>' +
+      '<div style="font-size:13px;line-height:1.65;color:#9aa3b5;margin-bottom:20px">' +
+      '从主屏幕打开时，网址里的访问口令不会保留。请输入一次，之后会自动记住。' +
+      '</div>' +
+      '<input id="mvTokenInput" type="password" autocomplete="off" placeholder="访问口令" ' +
+      'style="width:100%;box-sizing:border-box;padding:13px 14px;border-radius:10px;border:1px solid #3a4150;' +
+      'background:#1e222b;color:#fff;font-size:16px;outline:none">' +
+      '<button id="mvTokenGo" style="width:100%;margin-top:12px;padding:13px;border:0;border-radius:10px;' +
+      'background:#7b9cff;color:#10131a;font-size:15px;font-weight:600">连接</button>' +
+      '<div id="mvTokenErr" style="min-height:20px;margin-top:10px;color:#ff8a8a;font-size:12px">' +
+      (message || '') + '</div>' +
+      '</div>';
+    (document.body || document.documentElement).appendChild(wrap);
+    var input = document.getElementById('mvTokenInput');
+    function submit() {
+      var val = (input.value || '').trim();
+      if (!val) { document.getElementById('mvTokenErr').textContent = '请输入访问口令'; return; }
+      var btn = document.getElementById('mvTokenGo');
+      btn.disabled = true; btn.textContent = '正在连接…';
+      fetch('/api/bridge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Magic-Token': val },
+        body: JSON.stringify({ name: 'get_stats', args: [] })
+      }).then(function (r) {
+        if (r.status === 401) throw new Error('口令不正确，请重试');
+        if (!r.ok) throw new Error('服务返回 HTTP ' + r.status);
+        return r.json();
+      }).then(function (j) {
+        if (!j.ok) throw new Error(j.error || '连接失败');
+        localStorage.setItem(TOKEN_KEY, val);
+        sessionStorage.setItem(TOKEN_KEY, val);
+        location.reload();
+      }).catch(function (e) {
+        btn.disabled = false; btn.textContent = '连接';
+        document.getElementById('mvTokenErr').textContent = e.message || '连接失败';
+      });
+    }
+    document.getElementById('mvTokenGo').addEventListener('click', submit);
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    setTimeout(function () { try { input.focus(); } catch (e) {} }, 60);
+  }
 
   // 点击播放 → 跳到独立播放页（含 <video> + 断点上报），不启动 PotPlayer。
   function gotoPlayer(fileId) {
@@ -102,15 +174,26 @@
     open_bluetooth_settings: function () { return unsupported('蓝牙设置'); },
   };
 
+  // 任何失败一律 reject —— 这样调用方（init / refresh）的 try-catch 能接管，
+  // 不会再出现「错误对象被当数据读 → 统计全 0」的静默故障。
   function bridge(name, args) {
     if (!token) {
-      return Promise.resolve({ ok: false, error: '缺少访问口令，请用带 token 的地址重新打开' });
+      showTokenGate();
+      return Promise.reject(new Error('缺少访问口令，请输入后重试'));
     }
     return fetch('/api/bridge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Magic-Token': token },
       body: JSON.stringify({ name: name, args: args || [] })
     }).then(function (r) {
+      if (r.status === 401) {
+        // 口令被服务端改动 / 清库：清掉本地缓存，弹窗让用户重输。
+        localStorage.removeItem(TOKEN_KEY);
+        sessionStorage.removeItem(TOKEN_KEY);
+        token = '';
+        showTokenGate('口令已失效，请重新输入');
+        throw new Error('口令已失效');
+      }
       return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; })
         .then(function (j) {
           if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
@@ -131,6 +214,9 @@
     }
   });
   window.pywebview = { api: dynamic };
+
+  // 缺 token 时直接弹登录框（不用等第一次 call 触发，首屏就给明确入口）。
+  if (!token) showTokenGate();
 
   // app.js 监听 pywebviewready；这里 api 已同步建好，app.js:3941 会立即 init()。
   // 仍然派发一次以兼容只在事件里初始化的版本（init 有 inited 幂等守卫，重复无害）。

@@ -11,10 +11,20 @@
   html, body { margin: 0; height: 100%; background: #0c0e14; color: #e8eaf0;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   .wrap { min-height: 100%; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
-  header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
-  header a { color: #8ea2ff; text-decoration: none; font-size: 14px; }
-  header .title { font-size: 14px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  video { width: 100%; max-height: 62vh; background: #000; display: block; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 44px; flex: none; }
+  header a { color: #8ea2ff; text-decoration: none; font-size: 14px; flex: none; padding: 6px 4px; }
+  header .title { flex: 1; min-width: 0; font-size: 14px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 竖屏：16:9 画面居中，上下留黑边但不再让页面出现半截空白；
+     横屏（视口变矮变宽）时让视频吃满高度，用满灵动岛以外的区域。 */
+  .video-frame { flex: none; display: flex; align-items: center; justify-content: center; background: #000; }
+  video { width: 100%; max-height: 62vh; background: #000; display: block; object-fit: contain; }
+  @media (orientation: landscape) and (max-height: 500px) {
+    .wrap { height: 100dvh; padding: env(safe-area-inset-left) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-top); }
+    header { padding: 4px 12px; min-height: 32px; }
+    .video-frame { flex: 1; min-height: 0; }
+    video { max-height: none; height: 100%; }
+    .hint, .status { display: none; }
+  }
   .hint { padding: 12px 16px; font-size: 13px; line-height: 1.6; color: #9aa3b5; }
   .status { padding: 0 16px 12px; font-size: 12px; min-height: 18px; color: #6f7a90; }
   .err { color: #ff8a8a; }
@@ -26,7 +36,7 @@
     <a id="back" href="/">‹ 返回</a>
     <span class="title" id="title">正在载入…</span>
   </header>
-  <video id="v" controls playsinline webkit-playsinline preload="metadata"></video>
+  <div class="video-frame"><video id="v" controls playsinline webkit-playsinline preload="metadata"></video></div>
   <div class="hint" id="hint">点按画面开始播放 · 拖动进度条可跳转 · 退出后自动记录断点</div>
   <div class="status" id="status"></div>
 </div>
@@ -35,8 +45,9 @@
   'use strict';
   var qs = new URLSearchParams(location.search);
   var id = parseInt(qs.get('id') || '0', 10);
-  var token = qs.get('token') || sessionStorage.getItem('mv_token') || '';
-  if (token) sessionStorage.setItem('mv_token', token);
+  // 与主界面一致：URL > localStorage > sessionStorage（iOS 主屏冷启动会丢 URL 参数）
+  var token = qs.get('token') || localStorage.getItem('mv_token') || sessionStorage.getItem('mv_token') || '';
+  if (token) { localStorage.setItem('mv_token', token); sessionStorage.setItem('mv_token', token); }
   var v = document.getElementById('v');
   var statusEl = document.getElementById('status');
   var titleEl = document.getElementById('title');

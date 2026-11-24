@@ -68,6 +68,15 @@ class PureLogicTests(IsolatedDbTestCase):
         self.assertTrue(r["ok"])
         self.assertIn("files", r["result"])
 
+    def test_library_methods_return_ok_via_bridge(self):
+        # 回归：媒体库视图依赖的四个方法曾因 token 丢失在前端显示「加载失败」。
+        # 这里锁定它们经 bridge 反射调用确实返回 ok，排除后端白名单/签名问题。
+        for name in ("get_directories", "get_poster_wall", "get_media_tree",
+                     "get_media_files_page"):
+            r = call_api(self.remote, name, [{}] if name != "get_directories" else [])
+            self.assertTrue(r["ok"], f"{name}: {r.get('error')}")
+            self.assertIsNotNone(r["result"], name)
+
     def test_call_api_bad_args_returns_error_not_raise(self):
         # get_stats 不接受参数，多传一个会 TypeError，应转成 JSON 错误
         r = call_api(self.remote, "get_stats", ["extra"])
@@ -307,3 +316,38 @@ class HttpIntegrationTests(IsolatedDbTestCase):
         with self.assertRaises(urllib.error.HTTPError) as cm:
             self.opener.open(self._url("/cover/../../secret.jpg"), timeout=5)
         self.assertEqual(cm.exception.code, 404)
+
+
+class FrontendPwaTests(IsolatedDbTestCase):
+    """前端 shim 的关键行为用静态断言锁定（浏览器逻辑无法在 unittest 直接跑）。"""
+
+    def test_pwa_js_persists_token_in_local_storage(self):
+        src = (ROOT / "web" / "pwa.js").read_text(encoding="utf-8")
+        # iOS 主屏冷启动会丢 URL token，必须落 localStorage 才能跨启动保留
+        self.assertIn("localStorage.setItem(TOKEN_KEY", src)
+        self.assertIn("localStorage.getItem(TOKEN_KEY)", src)
+        self.assertIn("sessionStorage.getItem(TOKEN_KEY)", src)
+
+    def test_pwa_js_rejects_on_missing_token_not_resolve_error_object(self):
+        src = (ROOT / "web" / "pwa.js").read_text(encoding="utf-8")
+        # 回归：曾静默 resolve({ok:false}) 被 app.js 当数据读 → 首页统计全 0
+        self.assertIn("Promise.reject(new Error('缺少访问口令", src)
+        self.assertIn("function showTokenGate", src)
+
+    def test_pwa_js_strips_token_from_url(self):
+        src = (ROOT / "web" / "pwa.js").read_text(encoding="utf-8")
+        self.assertIn("history.replaceState", src)
+
+    def test_player_reads_token_from_local_storage(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        self.assertIn("localStorage.getItem('mv_token')", src)
+
+    def test_pwa_css_portrait_fixes(self):
+        src = (ROOT / "web" / "pwa.css").read_text(encoding="utf-8")
+        self.assertIn("flex-direction: row", src)  # #mainNav 横向 tab
+        self.assertIn("safe-area-inset-top", src)  # 灵动岛/状态栏
+        self.assertIn("repeat(2, minmax(0, 1fr))", src)  # 统计改 2 列
+
+    def test_player_has_landscape_fullscreen_rule(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        self.assertIn("orientation: landscape", src)
