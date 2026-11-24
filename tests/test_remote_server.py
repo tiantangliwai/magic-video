@@ -103,7 +103,7 @@ class PureLogicTests(IsolatedDbTestCase):
 
     def test_save_settings_rejects_bad_port(self):
         self.remote.api.save_settings({"remote_port": 99999})
-        self.assertNotEqual(str(db.get_setting("remote_port", "8765")), "99999")
+        self.assertNotEqual(str(db.get_setting("remote_port", "8766")), "99999")
 
     # --- 路径安全 ---
     def test_resolve_video_path_rejects_bad_id(self):

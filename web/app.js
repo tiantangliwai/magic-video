@@ -2616,7 +2616,7 @@ async function renderProcesses() {
         <div class="proc-line"><span class="label">访问口令</span><span class="value" id="procRemoteTokenHint">—</span></div>
         <div class="field" style="margin-top:10px"><label>端口 / 绑定地址</label>
           <div class="field-inline">
-            <input class="input" id="procRemotePort" type="number" min="1" max="65535" placeholder="8765" style="flex:0 0 90px">
+            <input class="input" id="procRemotePort" type="number" min="1" max="65535" placeholder="8766" style="flex:0 0 90px">
             <input class="input" id="procRemoteBind" type="text" placeholder="0.0.0.0" style="flex:1 1 0">
           </div>
           <div class="tip">手机要访问请填 0.0.0.0（默认仅本机 127.0.0.1）。改完先点「保存配置」。</div>

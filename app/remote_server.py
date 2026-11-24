@@ -524,7 +524,7 @@ class RemoteServer(ThreadingHTTPServer):
         super().__init__(address, RemoteHandler)
 
 
-def create_server(host: str = "127.0.0.1", port: int = 8765, *,
+def create_server(host: str = "127.0.0.1", port: int = 8766, *,
                   api: Any | None = None, token: str = "",
                   web_dir: Path | None = None) -> RemoteServer:
     """工厂函数：测试可在 super().setUp() 之后构造，避免 import 期连真实库。"""
@@ -535,7 +535,7 @@ def serve_forever(host: str | None = None, port: int | None = None,
                   token: str | None = None) -> None:
     db.init_db()
     final_host = host if host is not None else str(db.get_setting("remote_bind", "127.0.0.1"))
-    final_port = port if port is not None else db.get_int("remote_port", 8765)
+    final_port = port if port is not None else db.get_int("remote_port", config.DEFAULTS["remote_port"])
     final_token = token if token is not None else str(db.get_setting("remote_token") or "")
     if not final_token:
         print("错误：尚未设置远程访问 token。请在桌面端「后台进程」页的「iPhone 远程服务」"
