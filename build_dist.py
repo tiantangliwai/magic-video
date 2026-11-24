@@ -141,6 +141,9 @@ def build_exe() -> Path:
         "--hidden-import", "PIL.Image",
         "--hidden-import", "app.daemon",
         "--hidden-import", "app.runtime",
+        # iPhone PWA 远程服务由 run.py --remote-server 分支调用，静态分析看不到，
+        # 不显式收集会导致打包后点「启动」报模块不存在。
+        "--hidden-import", "app.remote_server",
         str(ROOT / "run.py"),
     ]
     run(cmd, timeout=900)

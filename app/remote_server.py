@@ -473,8 +473,9 @@ def serve_forever(host: str | None = None, port: int | None = None,
     final_port = port if port is not None else db.get_int("remote_port", 8765)
     final_token = token if token is not None else str(db.get_setting("remote_token") or "")
     if not final_token:
-        print("错误：尚未设置远程访问 token。请先在桌面端设置页填写 remote_token，"
-              "或运行：python -m app.remote_server --token <你的口令>", file=sys.stderr)
+        print("错误：尚未设置远程访问 token。请在桌面端「后台进程」页的「iPhone 远程服务」"
+              "卡片里设置访问口令，或运行：python -m app.remote_server --token <你的口令>",
+              file=sys.stderr)
         raise SystemExit(2)
     server = create_server(final_host, final_port, token=final_token)
     print(f"Magic Video PWA 服务已启动：http://{final_host}:{final_port}")

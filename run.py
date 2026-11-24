@@ -61,6 +61,12 @@ def main() -> None:
         from app.daemon import run_daemon
         run_daemon()
         return
+    if "--remote-server" in sys.argv:
+        # iPhone PWA 远程服务：打包版重新执行自身 exe 走这个分支（包里没有
+        # 可执行的 python，不能用 python -m）。host/port/token 全部从 settings 读。
+        from app.remote_server import serve_forever
+        serve_forever()
+        return
     create_window(debug="--debug" in sys.argv)
 
 

@@ -41,6 +41,22 @@ def daemon_command() -> list[str]:
     return [str(_pythonw()), str(source_root() / "daemon.py")]
 
 
+def remote_command() -> list[str]:
+    """启动 iPhone PWA 远程服务的命令。
+
+    打包版只有一个 exe（PyInstaller --onedir），包里没有可执行的 python，
+    所以必须像守护一样「重新执行自身 exe + 参数分支」，不能 ``python -m``；
+    源码版用 pythonw.exe 直接跑 ``-m app.remote_server``（无控制台）。
+
+    **token 刻意不进命令行**：cmdline 会被进程列表 / psutil 扫到，同机用户可见；
+    服务自己从 settings 的 remote_token 读取（见 remote_server.serve_forever）。
+    host/port 也不传，让服务读库里的 remote_bind/remote_port，保证界面配置即生效。
+    """
+    if is_frozen():
+        return [str(executable()), "--remote-server"]
+    return [str(_pythonw()), "-m", "app.remote_server"]
+
+
 def command_line(parts: list[str]) -> str:
     """把命令数组转成注册表 Run 项可用的字符串（逐段加引号）。"""
     return " ".join(f'"{part}"' for part in parts)

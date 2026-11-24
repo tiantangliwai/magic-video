@@ -143,6 +143,9 @@
     ensure_daemon_auto_start: function () { return Promise.resolve(ok()); },
     start_daemon: function () { return unsupported('启停本机守护'); },
     stop_daemon: function () { return unsupported('启停本机守护'); },
+    // 远程服务本身就在电脑上跑，手机端不能也不该启停它（停了自己就断连）。
+    start_remote: function () { return unsupported('启停远程服务（请在电脑端「后台进程」页操作）'); },
+    stop_remote: function () { return unsupported('启停远程服务（请在电脑端「后台进程」页操作）'); },
     open_panel: function () { return unsupported('独立工具窗口（请用左侧导航）'); },
     close_panel: function () { return Promise.resolve(ok()); },
     list_panels: function () { return Promise.resolve({ ok: true, open: [] }); },

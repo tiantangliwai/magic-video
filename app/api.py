@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -2779,9 +2780,9 @@ class Api:
 
     # ---------- 后台进程管理 ----------
     def process_status(self) -> dict:
-        """一次拿到守护进程 + 封面缓存任务的状态，供「后台进程」页轮询。
+        """一次拿到守护 + 封面缓存 + PWA 远程服务状态，供「后台进程」页轮询。
 
-        只读，不启动任何进程；封面抓取仍然是用户点按钮才发生的一次性任务。
+        只读，不启动任何进程；封面抓取与远程服务启停仍是用户点按钮才发生。
         """
         daemon = self.daemon_running()
         return {
@@ -2794,6 +2795,7 @@ class Api:
             "covers": covers.status(),
             "cover_dir": str(config.COVER_DIR),
             "snapshot": snapshot.status(),
+            "remote": self.remote_status(),
         }
 
     def snapshot_status(self) -> dict:
@@ -3360,6 +3362,103 @@ class Api:
         if self._daemon_auto_start_enabled():
             return self.start_daemon()
         return self.stop_daemon()
+
+    # ---------- iPhone PWA 远程服务（后台进程页启停） ----------
+    @staticmethod
+    def _remote_processes() -> list:
+        """列出 PWA 远程服务进程。
+
+        与守护同源的「cmdline 精确特征匹配」：源码版必须是 python/pythonw 且
+        带 ``-m app.remote_server``；打包版是产品 exe 且带 ``--remote-server``。
+        刻意不保存 Popen 句柄——跨 Api 实例 / 窗口重启后仍能管理外部手工启动的
+        进程；也不用「端口被占」判定（会被别的程序占用导致误杀）。
+        """
+        found = []
+        try:
+            own_exe = str(runtime.executable()).replace("\\", "/").lower()
+            own_exe_name = own_exe.rsplit("/", 1)[-1]
+            packaged_names = {own_exe_name, _PRODUCT_EXE_NAME} - {"python.exe", "pythonw.exe"}
+            for proc in psutil.process_iter(["cmdline"]):
+                try:
+                    parts = proc.info.get("cmdline") or []
+                    if not parts:
+                        continue
+                    first = str(parts[0]).replace("\\", "/").lower()
+                    exe_name = first.rsplit("/", 1)[-1]
+                    is_python = exe_name in ("python.exe", "pythonw.exe")
+                    # 源码版：参数里恰好出现相邻的两个元素 -m / app.remote_server
+                    source_mode = False
+                    if is_python:
+                        low = [str(p).lower() for p in parts[1:]]
+                        for i in range(len(low) - 1):
+                            if low[i] == "-m" and low[i + 1] == "app.remote_server":
+                                source_mode = True
+                                break
+                    packaged_mode = exe_name in packaged_names and "--remote-server" in parts
+                    if source_mode or packaged_mode:
+                        found.append(proc)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return found
+
+    def remote_status(self) -> dict:
+        """PWA 远程服务状态（只读）：进程存活 + 端口监听，供后台进程页展示。"""
+        procs = self._remote_processes()
+        port = db.get_int("remote_port", config.DEFAULTS["remote_port"])
+        bind = str(db.get_setting("remote_bind", config.DEFAULTS["remote_bind"]) or "")
+        token = str(db.get_setting("remote_token") or "")
+        listening = False
+        # 只把「进程活着」作为运行判据；端口探测仅用于提示端口是否被别的程序占用。
+        # 绑定 0.0.0.0 / 内网 IP 时本机连 127.0.0.1 通常也能通，失败不影响主判据。
+        if procs:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+                    listening = True
+            except OSError:
+                pass
+        return {
+            "ok": True,
+            "running": bool(procs),
+            "pid": procs[0].pid if procs else None,
+            "listening": listening,
+            "port": port,
+            "bind": bind,
+            "token_set": bool(token),
+        }
+
+    def start_remote(self) -> dict:
+        """启动 iPhone PWA 远程服务：独立进程，不随主窗口自动启动。"""
+        state = self.remote_status()
+        if state["running"]:
+            return {"ok": True, "already": True, "pid": state["pid"]}
+        if not state["token_set"]:
+            return {"ok": False, "error": "请先在「后台进程」页设置访问口令再启动"}
+        try:
+            # 不保存 Popen：状态与停止都靠 cmdline 扫描，跨实例一致。
+            subprocess.Popen(
+                runtime.remote_command(),
+                cwd=str(config.APP_DIR), close_fds=True,
+            )
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def stop_remote(self) -> dict:
+        """停止 PWA 远程服务：只杀按精确特征识别到的自己的进程，逐个容错。"""
+        stopped = 0
+        for proc in self._remote_processes():
+            try:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+                stopped += 1
+            except Exception:
+                continue
+        return {"ok": True, "stopped": stopped}
 
     def dictionary_status(self) -> dict:
         return metadata.stats()

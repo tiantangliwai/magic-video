@@ -1838,7 +1838,7 @@ let procPollTimer = null;
 // 追剧列表：一次载入全量后本地过滤；open 记住哪些行展开了本地文件
 let watchlistState = { items: [], keyword: '', open: new Set(), loading: false,
   downloaded: 0, pending: 0, matched: 0 };
-let procState = { daemon: {}, covers: {}, cover_dir: '' };
+let procState = { daemon: {}, covers: {}, cover_dir: '', remote: {} };
 
 // 封面抓取进度只属于「后台进程」页：停留在该页时才轮询，离开立刻停，不是常驻定时任务
 function procPollStart() {
@@ -2520,13 +2520,40 @@ function renderProcessStatus() {
   if (startBtn) startBtn.disabled = !!c.running;
   const cancelBtn = document.getElementById('procCoverCancel');
   if (cancelBtn) cancelBtn.disabled = !c.running;
+  renderRemoteStatus();
+}
+
+// iPhone PWA 远程服务卡片状态（与守护一样由 process_status 每 2 秒轮询刷新）
+function renderRemoteStatus() {
+  const r = procState.remote || {};
+  const state = document.getElementById('procRemoteState');
+  if (state) {
+    state.innerHTML = r.running
+      ? `<span class="dot"></span> 运行中 · PID ${esc(r.pid || '')}${r.listening ? ' · 端口已监听' : ''}`
+      : '<span class="dot gray"></span> 未启动';
+  }
+  const addr = document.getElementById('procRemoteAddr');
+  if (addr) {
+    if (r.running && r.listening) {
+      const host = (!r.bind || r.bind === '0.0.0.0') ? location.hostname || '127.0.0.1' : r.bind;
+      addr.textContent = `http://${host}:${r.port}/?token=在手机端输入`;
+    } else {
+      addr.textContent = r.token_set ? '启动后显示访问地址' : '请先设置访问口令';
+    }
+  }
+  const tokenHint = document.getElementById('procRemoteTokenHint');
+  if (tokenHint) tokenHint.textContent = r.token_set ? '已设置（******** 表示保留原值）' : '未设置';
+  const s = document.getElementById('procRemoteStart');
+  if (s) s.disabled = !!r.running;
+  const x = document.getElementById('procRemoteStop');
+  if (x) x.disabled = !r.running;
 }
 
 async function loadProcessStatus() {
   try {
     const st = await call('process_status');
     procState = { daemon: st.daemon || {}, covers: st.covers || {},
-      cover_dir: st.cover_dir || '', snapshot: st.snapshot || {} };
+      cover_dir: st.cover_dir || '', snapshot: st.snapshot || {}, remote: st.remote || {} };
     renderProcessStatus();
   } catch (e) { /* 状态刷新失败保留上一次显示，不打断界面 */ }
 }
@@ -2582,8 +2609,49 @@ async function renderProcesses() {
         <p class="hint" style="margin-top:8px">点一次就重新导出「看过 / 未看过」两份清单 + 全部封面到 Obsidian，
           并生成带时间戳的 tar.gz 快照。已写的批注会保留，<b>不是定时任务</b>；过一段时间想更新就再点一次。</p>
       </div>
+      <div class="card"><div class="section-head"><h3>iPhone 远程服务</h3>
+          <span class="badge blue">PWA</span></div>
+        <div class="proc-line"><span class="label">运行状态</span><span class="value" id="procRemoteState">检测中…</span></div>
+        <div class="proc-line"><span class="label">访问地址</span><span class="value mono" id="procRemoteAddr">—</span></div>
+        <div class="proc-line"><span class="label">访问口令</span><span class="value" id="procRemoteTokenHint">—</span></div>
+        <div class="field" style="margin-top:10px"><label>端口 / 绑定地址</label>
+          <div class="field-inline">
+            <input class="input" id="procRemotePort" type="number" min="1" max="65535" placeholder="8765" style="flex:0 0 90px">
+            <input class="input" id="procRemoteBind" type="text" placeholder="0.0.0.0" style="flex:1 1 0">
+          </div>
+          <div class="tip">手机要访问请填 0.0.0.0（默认仅本机 127.0.0.1）。改完先点「保存配置」。</div>
+        </div>
+        <div class="field"><label>访问口令</label>
+          <input class="input" id="procRemoteToken" type="password" placeholder="留空表示不修改" autocomplete="new-password">
+          <div class="tip">首次使用必须设置。留空保存会保留原口令；口令不会写进命令行或回传给手机端。</div>
+        </div>
+        <div class="btn-row" style="margin-top:4px">
+          <button class="btn btn-sm" data-action="proc-remote-save" id="procRemoteSave">保存配置</button>
+          <button class="btn btn-sm btn-primary" data-action="proc-remote-start" id="procRemoteStart">启动</button>
+          <button class="btn btn-sm" data-action="proc-remote-stop" id="procRemoteStop">停止</button>
+        </div>
+        <p class="hint" style="margin-top:8px">独立进程，不随软件启动。启动后 iPhone Safari 打开访问地址 →
+          分享 →「添加到主屏幕」；首次打开需输入上面设的口令。<b>请勿把端口映射到公网</b>，只在同 WiFi 或组网隧道内使用。</p>
+      </div>
     </div>
   </div>`);
+  // 用设置里的当前值回填端口/绑定（token 只显示占位符，不回填明文）
+  try {
+    const rs = await call('get_settings');
+    const p = document.getElementById('procRemotePort'); if (p && rs.remote_port) p.value = rs.remote_port;
+    const b = document.getElementById('procRemoteBind'); if (b && rs.remote_bind) b.value = rs.remote_bind;
+    const t = document.getElementById('procRemoteToken'); if (t && rs.remote_token_set) t.placeholder = '已设置，留空保留原值';
+  } catch (e) { /* 配置回填失败不影响启停 */ }
+  // 手机端（PWA）只能看状态，不能启停电脑上的服务：隐藏配置输入与按钮，避免点了报「不支持」。
+  if (window.__MAGIC_PWA_SERVED__) {
+    const card = document.getElementById('procRemoteStart');
+    if (card) {
+      const box = card.closest('.card');
+      if (box) {
+        box.querySelectorAll('.field, .btn-row').forEach(function (el) { el.style.display = 'none'; });
+      }
+    }
+  }
   await loadProcessStatus();
   procPollStart();
 }
@@ -3508,6 +3576,33 @@ async function handleAction(action, btn) {
       daemonAutoStart = next;
       toast(next ? '已开启自动启动并补拉起守护' : '已关闭自动启动并停止守护');
       await updateDaemonState(); await loadProcessStatus();
+      return;
+    }
+    case 'proc-remote-save': {
+      const p = document.getElementById('procRemotePort');
+      const b = document.getElementById('procRemoteBind');
+      const t = document.getElementById('procRemoteToken');
+      const data = {};
+      if (p && p.value) data.remote_port = p.value;
+      if (b && b.value) data.remote_bind = b.value.trim();
+      if (t && t.value) data.remote_token = t.value.trim();
+      if (!Object.keys(data).length) { toast('没有需要保存的改动', false); return; }
+      const r = await call('save_settings', data);
+      toast(r && r.ok ? '远程服务配置已保存' : ((r && r.error) || '保存失败'), !!(r && r.ok));
+      if (t) t.value = '';
+      await loadProcessStatus();
+      return;
+    }
+    case 'proc-remote-start': {
+      const r = await call('start_remote');
+      toast(r.ok ? (r.already ? '远程服务已在运行' : '已启动 iPhone 远程服务') : (r.error || '启动失败'), !!r.ok);
+      await loadProcessStatus();
+      return;
+    }
+    case 'proc-remote-stop': {
+      const r = await call('stop_remote');
+      toast(r.ok ? `已停止 ${num(r.stopped)} 个远程服务进程` : (r.error || '停止失败'), !!r.ok);
+      await loadProcessStatus();
       return;
     }
     case 'watchlist-import-open': {
