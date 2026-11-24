@@ -221,6 +221,14 @@
   // 缺 token 时直接弹登录框（不用等第一次 call 触发，首屏就给明确入口）。
   if (!token) showTokenGate();
 
+  // 离线缓存：注册 Service Worker（HTTPS 或 localhost 才可用，iOS 主屏同样有效）。
+  // 失败不影响在线播放，静默降级。
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('/sw.js').catch(function () {});
+    });
+  }
+
   // app.js 监听 pywebviewready；这里 api 已同步建好，app.js:3941 会立即 init()。
   // 仍然派发一次以兼容只在事件里初始化的版本（init 有 inited 幂等守卫，重复无害）。
   window.dispatchEvent(new Event('pywebviewready'));

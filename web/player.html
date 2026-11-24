@@ -16,6 +16,11 @@
   header .title { flex: 1; min-width: 0; font-size: 14px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .video-frame { flex: none; display: flex; align-items: center; justify-content: center; background: #000; min-height: 80px; }
   video { width: 100%; max-height: 62vh; background: #000; display: block; object-fit: contain; }
+  .subbar { display: flex; align-items: center; gap: 8px; padding: 8px 16px 0; font-size: 12px; color: #9aa3b5; flex-wrap: wrap; }
+  .subbar select { flex: 1; min-width: 120px; max-width: 320px; padding: 7px 9px; border-radius: 8px;
+    border: 1px solid #3a4260; background: #1a1f2e; color: #dbe1ff; font-size: 12px; }
+  .subbar button { padding: 7px 12px; border-radius: 8px; border: 1px solid #3a4260;
+    background: #1a1f2e; color: #cdd4ff; font-size: 12px; }
   .stage { padding: 14px 16px; font-size: 13px; line-height: 1.6; }
   .stage .name { color: #e8eaf0; font-weight: 600; margin-bottom: 8px; word-break: break-all; }
   .stage .msg { color: #9aa3b5; }
@@ -41,6 +46,12 @@
     <span class="title" id="title">正在载入…</span>
   </header>
   <div class="video-frame"><video id="v" controls playsinline webkit-playsinline preload="metadata"></video></div>
+  <div class="subbar" id="subbar">
+    <span>字幕</span>
+    <select id="subSel"><option value="-1">不显示</option></select>
+    <button id="cacheBtn" type="button">缓存到本机</button>
+    <span id="cacheMsg"></span>
+  </div>
   <div class="stage" id="stage">
     <div class="name" id="fname">正在准备视频…</div>
     <div class="msg" id="msg">正在检测视频格式，请稍候</div>
@@ -66,6 +77,9 @@
   var statusEl = document.getElementById('status');
   var titleEl = document.getElementById('title');
   var backEl = document.getElementById('back');
+  var subSel = document.getElementById('subSel');
+  var cacheBtn = document.getElementById('cacheBtn');
+  var cacheMsg = document.getElementById('cacheMsg');
   if (token) backEl.href = '/?token=' + encodeURIComponent(token);
 
   if (!id || !token) {
@@ -115,17 +129,70 @@
     retry.style.display = 'inline-block';
   }
 
+  // ---- 字幕：只读取服务端转换好的 WebVTT，不改本机字幕文件 ----
+  var subs = [];
+  var activeTrack = null;
+  function clearTracks() {
+    Array.prototype.slice.call(v.querySelectorAll('track')).forEach(function (t) { v.removeChild(t); });
+    activeTrack = null;
+  }
+  function showSubtitle(index) {
+    Array.prototype.slice.call(v.querySelectorAll('track')).forEach(function (t) {
+      t.track.mode = 'disabled';
+    });
+    if (index < 0 || index >= subs.length) return;
+    var src = '/api/subtitle/' + id + '/' + index + '?token=' + encodeURIComponent(token);
+    var track = document.createElement('track');
+    track.kind = 'subtitles';
+    track.label = subs[index].name;
+    track.srclang = 'zh';
+    track.src = src;
+    track.addEventListener('error', function () {
+      statusEl.textContent = '字幕加载失败：' + (subs[index].name || '') + '（可能是格式不支持）';
+    });
+    v.appendChild(track);
+    activeTrack = track;
+    // iOS Safari 要显式设 mode 才渲染
+    setTimeout(function () { try { track.track.mode = 'showing'; } catch (e) {} }, 30);
+  }
+  function loadSubtitles() {
+    return api('/api/subtitles?id=' + id).then(function (r) {
+      subs = (r.json && r.json.ok && r.json.result && r.json.result.subtitles) || [];
+      while (subSel.options.length > 1) subSel.remove(1);
+      subs.forEach(function (s) {
+        var opt = document.createElement('option');
+        opt.value = String(s.index);
+        opt.textContent = s.name + (s.score >= 1000 ? '  (同名)' : '');
+        subSel.appendChild(opt);
+      });
+      // 默认选同名/最高分那条；无候选则提示
+      if (subs.length) {
+        subSel.value = String(subs[0].index);
+        showSubtitle(subs[0].index);
+        statusEl.textContent = '已自动加载字幕：' + subs[0].name;
+      } else {
+        statusEl.textContent = '未找到外置字幕（ASS/SRT 需与视频同目录）';
+      }
+    }).catch(function () { statusEl.textContent = '字幕列表读取失败'; });
+  }
+  subSel.addEventListener('change', function () {
+    var n = parseInt(subSel.value, 10);
+    showSubtitle(isNaN(n) ? -1 : n);
+  });
+
   function play(url) {
     stage.style.display = 'none';
     v.style.display = 'block';
+    var pos = v.currentTime;
     v.src = url;
     v.load();
     // 断点续播：元数据出来后 seek（避免片头 30s 保护区间）
     v.addEventListener('loadedmetadata', function onMeta() {
       v.removeEventListener('loadedmetadata', onMeta);
-      if (resumeMs > 30000 && isFinite(v.duration) && resumeMs < v.duration * 1000 * 0.95) {
-        try { v.currentTime = resumeMs / 1000; } catch (e) {}
-      }
+      var target = resumeMs > 30000 && isFinite(v.duration) && resumeMs < v.duration * 1000 * 0.95
+        ? resumeMs / 1000 : pos;
+      if (target > 0) { try { v.currentTime = target; } catch (e) {} }
+      if (subs.length) showSubtitle(parseInt(subSel.value, 10));
     });
     v.play().catch(function () { statusEl.textContent = '点按画面开始播放'; });
   }
@@ -185,8 +252,31 @@
       } else {
         onTranscodeState(j.transcode);
       }
+      loadSubtitles();
     });
   }
+
+  // ---- 预缓存到手机：交给 Service Worker 分片拉取，进度在按钮旁显示 ----
+  cacheBtn.addEventListener('click', function () {
+    if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) {
+      cacheMsg.textContent = '离线缓存未就绪，请刷新页面后重试';
+      return;
+    }
+    cacheBtn.disabled = true;
+    cacheMsg.textContent = '准备中…';
+    var ch = new MessageChannel();
+    ch.port1.onmessage = function (e) {
+      var d = e.data || {};
+      if (d.type === 'cache-progress') cacheMsg.textContent = d.text || '';
+      else if (d.type === 'cache-done') {
+        cacheBtn.disabled = false;
+        cacheMsg.textContent = d.ok ? '已缓存，可离线播放' : ('缓存失败：' + (d.error || ''));
+      }
+    };
+    navigator.serviceWorker.controller.postMessage({
+      action: 'cache-video', fileId: id, token: token
+    }, [ch.port2]);
+  });
 
   retry.addEventListener('click', function () {
     if (pollTimer) clearTimeout(pollTimer);
@@ -216,6 +306,29 @@
   function stop() { if (timer) { clearInterval(timer); timer = null; } }
   v.addEventListener('play', function () { if (!timer) timer = setInterval(function () { report(false); }, 5000); });
   v.addEventListener('pause', function () { report(true); stop(); });
+  // iOS Safari 在暂停/切后台后偶发卡在 buffering：stalled 时主动重新请求 Range，
+  // 不重启整个播放器（那样会丢断点），只刷新 src 并回到原位置。
+  var stalledAt = 0;
+  function recover() {
+    if (v.paused || !v.src || !isFinite(v.duration)) return;
+    var pos = v.currentTime;
+    var now = Date.now();
+    if (stalledAt && now - stalledAt < 6000) return;  // 6 秒内不重复恢复
+    stalledAt = now;
+    statusEl.textContent = '连接停顿，正在恢复（进度不会丢）…';
+    var fresh = v.src.split('&_r=')[0] + '&_r=' + now;
+    v.src = fresh;
+    v.load();
+    v.addEventListener('loadedmetadata', function onMeta2() {
+      v.removeEventListener('loadedmetadata', onMeta2);
+      try { v.currentTime = pos; } catch (e) {}
+      v.play().catch(function () { statusEl.textContent = '点按画面继续播放'; });
+      if (subs.length) showSubtitle(parseInt(subSel.value, 10));
+    });
+  }
+  v.addEventListener('stalled', recover);
+  v.addEventListener('waiting', function () { statusEl.textContent = '缓冲中…'; });
+  v.addEventListener('playing', function () { stalledAt = 0; statusEl.textContent = ''; });
   v.addEventListener('ended', function () { report(true); stop(); statusEl.textContent = '已看完，断点已清零。'; });
   v.addEventListener('pagehide', function () { report(true); stop(); });
   document.addEventListener('visibilitychange', function () { if (document.hidden) report(true); });

@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
+import subprocess
 import unicodedata
 from pathlib import Path
 
@@ -93,6 +95,68 @@ def best_for_video(video_path: str | Path) -> tuple[str | None, list[dict]]:
     """返回 ``(最佳字幕路径或 None, 候选列表)``，供 API 一次拿全。"""
     cands = scan(video_path)
     return (cands[0]["path"] if cands else None), cands
+
+
+# ---- 网页版字幕（只读转换，绝不改动用户字幕文件） -----------------------
+# 桌面端 PotPlayer 的 select_subtitle 会复制成同名文件，PWA 绝不能这么做：
+# 手机端只通过 HTTP 拿到转换后的 WebVTT，磁盘上的字幕保持原样。
+
+def webvtt_cache_dir() -> Path:
+    p = config.DATA_DIR / "subtitles_webvtt"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def webvtt_cache_file(file_id: int, name: str) -> Path:
+    """按 file_id + 字幕文件名做稳定的缓存键；文件名只取 stem 防路径字符。"""
+    safe = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]", "_", str(name))[:120]
+    digest = __import__("hashlib").sha1(f"{file_id}|{name}".encode("utf-8")).hexdigest()[:12]
+    return webvtt_cache_dir() / f"{digest}_{safe}.vtt"
+
+
+def to_webvtt(src: str | Path, dst: str | Path, *, ffmpeg: str | Path | None = None) -> tuple[bool, str]:
+    """把 ASS/SRT 转成 WebVTT 供 iOS Safari <track> 使用。
+
+    - 用 ffmpeg 的 webvtt muxer（本机 Jellyfin 自带即可），保留时间轴与粗体等基础样式；
+      复杂 ASS 特效（滚动/卡拉OK）会被简化，这是 WebVTT 格式本身的限制。
+    - 原子写：先写 .part 再 replace，避免半截文件被当成缓存命中。
+    - 不修改 src；只读。
+    返回 ``(ok, error)``。
+    """
+    source = Path(src)
+    target = Path(dst)
+    if not source.is_file():
+        return False, "字幕文件不存在"
+    if source.suffix.lower() not in config.SUBTITLE_EXTS:
+        return False, "不支持的字幕格式"
+    if ffmpeg is None:
+        from .transcoder import ffmpeg_path
+        ffmpeg = ffmpeg_path()
+    if ffmpeg is None:
+        return False, "未找到 ffmpeg（ASS 需要 ffmpeg 转换成 WebVTT）"
+    if target.is_file() and target.stat().st_size > 0:
+        return True, ""
+    tmp = target.with_suffix(".vtt.part")
+    cmd = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+           "-i", str(source), "-map", "0:s:0?", "-f", "webvtt", str(tmp)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"转换失败：{exc}"
+    if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+        detail = (proc.stderr or "").strip().splitlines()[-1][:200] if proc.stderr else "无输出"
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False, f"字幕转换失败：{detail}"
+    try:
+        os.replace(tmp, target)
+    except OSError as exc:
+        return False, f"写入缓存失败：{exc}"
+    return True, ""
 
 
 def _score(v_title, v_season, v_episode, s_title, s_season, s_episode, same_name=False) -> int:

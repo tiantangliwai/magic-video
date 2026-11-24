@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import config, db, file_ops, transcoder
+from . import config, db, file_ops, subtitles, transcoder
 
 # 方法白名单（名字必须精确存在于 Api 上）。分只读与写两类，便于审计。
 # 只列「不涉及窗口 / 原生 / 网络 / 进程」的方法。
@@ -65,10 +65,16 @@ ALLOWED_METHODS: frozenset[str] = READ_METHODS | WRITE_METHODS
 # 这些文件不含任何本机数据，敏感数据全走带 token 的 /api/bridge。
 PUBLIC_PATHS: frozenset[str] = frozenset({
     "/", "/index.html", "/app.js", "/style.css", "/manifest.webmanifest",
-    "/pwa.js", "/pwa.css", "/player.html", "/icon-192.png", "/icon-512.png",
+    "/pwa.js", "/pwa.css", "/player.html", "/sw.js", "/icon-192.png", "/icon-512.png",
 })
 
 _TOKEN_RE = re.compile(r"^[0-9a-f]{20}\.jpg$", re.IGNORECASE)
+
+# Safari 常发 Range: bytes=0-（无上界）。若照单全收会把整个 2GB 文件塞进一次响应：
+# 用户一暂停，Safari 停止读 socket，服务线程就卡在 wfile.write()，恢复播放的请求
+# 在同一 keep-alive 连接上排队 —— 表现就是「暂停后卡住不动」。
+# 封顶单片后每次响应最多写这么点，缓冲区很快排空，连接能继续处理下一个 Range。
+MAX_RANGE_BYTES = 2 * 1024 * 1024
 
 
 class RemoteConfig:
@@ -244,6 +250,9 @@ def report_progress(file_id: int, position_ms: int, duration_ms: int,
 
 class RemoteHandler(BaseHTTPRequestHandler):
     server_version = "MagicVideoPWA/1.0"
+    # iOS Safari 对视频 Range 续播依赖 HTTP/1.1 的持久连接与精确 Content-Length；
+    # 默认 HTTP/1.0 会让每次 Range 都断连，暂停后恢复容易卡在缓冲。
+    protocol_version = "HTTP/1.1"
 
     @property
     def remote(self) -> RemoteConfig:
@@ -307,6 +316,11 @@ class RemoteHandler(BaseHTTPRequestHandler):
                 return self._progress(query)
             if path == "/api/video_info" and self.command == "GET":
                 return self._video_info(query)
+            if path == "/api/subtitles" and self.command == "GET":
+                return self._subtitle_list(query)
+            m = re.fullmatch(r"/api/subtitle/(\d+)/(\d+)", path)
+            if m and self.command == "GET":
+                return self._subtitle_vtt(int(m.group(1)), int(m.group(2)), query)
             if path == "/api/transcode" and self.command == "POST":
                 return self._transcode(query)
             m = re.fullmatch(r"/video/(\d+)", path)
@@ -383,6 +397,83 @@ class RemoteHandler(BaseHTTPRequestHandler):
             # 由前端拿到状态后显式 POST /api/transcode 触发。
         self._json(payload)
 
+    def _subtitle_candidates(self, fid: int) -> tuple[Path | None, list[dict]]:
+        """取某视频的字幕候选；路径必须过视频白名单，且不向外暴露本机绝对路径。"""
+        target, _err = resolve_video_path(fid)
+        if target is None:
+            return None, []
+        cands = subtitles.scan(target)
+        # 只暴露前端需要的字段；path 只在服务端内部用 index 引用，绝不回传。
+        safe = [{"index": i, "name": c["name"], "ext": c["ext"],
+                 "score": int(c["score"]), "season": c.get("season"),
+                 "episode": c.get("episode")} for i, c in enumerate(cands)]
+        return target, safe
+
+    def _subtitle_list(self, query: dict[str, list[str]]) -> None:
+        if not self._require_auth(query):
+            return
+        try:
+            fid = int((query.get("id") or ["0"])[0])
+        except (TypeError, ValueError):
+            return self._error(HTTPStatus.BAD_REQUEST, "id 非法")
+        _target, cands = self._subtitle_candidates(fid)
+        # 与 /api/bridge 保持一致的 {ok, result} 外壳，前端统一取 .result
+        self._json({"ok": True, "result": {"file_id": fid, "subtitles": cands}})
+
+    def _subtitle_vtt(self, fid: int, index: int, query: dict[str, list[str]]) -> None:
+        """按 index 返回转换后的 WebVTT：index 来自服务端扫描结果，杜绝路径穿越。"""
+        if not self._require_auth(query):
+            return
+        target, cands = self._subtitle_candidates(fid)
+        if target is None:
+            return self._error(HTTPStatus.NOT_FOUND, "视频不存在")
+        if index < 0 or index >= len(cands):
+            return self._error(HTTPStatus.NOT_FOUND, "字幕不存在")
+        full = subtitles.scan(target)
+        if index >= len(full):
+            return self._error(HTTPStatus.NOT_FOUND, "字幕不存在")
+        src = Path(full[index]["path"])
+        name = full[index]["name"]
+        # 复用扫描结果里的路径，但仍二次校验它落在视频目录（或其字幕子目录）内，
+        # 防止字幕扫描规则将来变化时被绕过。
+        allowed = {target.parent.resolve()}
+        allowed.update((target.parent / d).resolve() for d in subtitles._SUB_DIRS if d)
+        try:
+            if src.resolve().parent not in allowed:
+                return self._error(HTTPStatus.FORBIDDEN, "字幕不在允许的目录内")
+        except OSError:
+            return self._error(HTTPStatus.NOT_FOUND, "字幕路径无效")
+        cached = subtitles.webvtt_cache_file(fid, name)
+        if not cached.is_file() or cached.stat().st_size == 0:
+            try:
+                mtime = src.stat().st_mtime
+            except OSError:
+                mtime = 0
+            # 源文件比缓存新则重转：缓存文件名不含 mtime，用相邻 .stamp 记录。
+            stamp = cached.with_suffix(".stamp")
+            if cached.is_file() and stamp.is_file():
+                try:
+                    if float(stamp.read_text(encoding="utf-8").strip() or 0) >= mtime:
+                        return self._serve_vtt(cached)
+                except (OSError, ValueError):
+                    pass
+            ok, err = subtitles.to_webvtt(src, cached)
+            if not ok:
+                return self._json({"ok": False, "error": err}, HTTPStatus.SERVICE_UNAVAILABLE)
+            try:
+                stamp.write_text(str(mtime), encoding="utf-8")
+            except OSError:
+                pass
+        return self._serve_vtt(cached)
+
+    def _serve_vtt(self, path: Path) -> None:
+        try:
+            body = path.read_bytes()
+        except OSError as exc:
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"读取字幕失败：{exc}")
+        self._send(HTTPStatus.OK, body, "text/vtt; charset=utf-8",
+                   {"Cache-Control": "private, max-age=86400"})
+
     def _transcode(self, query: dict[str, list[str]]) -> None:
         """显式触发/查询转码。POST 有副作用，前端确认要播该文件时才调用。"""
         if not self._require_auth(query):
@@ -439,12 +530,9 @@ class RemoteHandler(BaseHTTPRequestHandler):
             cached = transcoder.cache_file(file_id)
             if not cached.is_file():
                 state = transcoder.job_status(file_id)
-                self.send_response(HTTPStatus.CONFLICT)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                if not head:
-                    self.wfile.write(_json_bytes({"ok": False, "need_transcode": True, **state}))
+                # 用统一响应出口：HTTP/1.1 下缺 Content-Length 会让 Safari 一直等 body，
+                # 表现就是「暂停后卡住」。这里必须带长度，不能手写 headers。
+                self._json({"ok": False, "need_transcode": True, **state}, HTTPStatus.CONFLICT)
                 return
             target = cached
         size = target.stat().st_size
@@ -471,6 +559,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
                     self.end_headers()
                     return
                 end = min(end, size - 1)
+                # 无上界请求（bytes=N-）封顶，避免单次响应写出整个大文件阻塞连接。
+                end = min(end, start + MAX_RANGE_BYTES - 1)
                 partial = True
         length = end - start + 1
         status = HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK

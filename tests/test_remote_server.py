@@ -312,6 +312,45 @@ class HttpIntegrationTests(IsolatedDbTestCase):
             self.opener.open(self._url(f"/video/999999?token={TOKEN}"), timeout=5)
         self.assertEqual(cm.exception.code, 404)
 
+    def test_subtitle_list_requires_token(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.opener.open(self._url(f"/api/subtitles?id={self.fid}"), timeout=5)
+        self.assertEqual(cm.exception.code, 401)
+
+    def test_subtitle_list_and_vtt(self):
+        # 一个同名 SRT：应被扫描到，且 VTT 接口返回 text/vtt（用 fake ffmpeg 生成）
+        sub = self.tmp / "ep.srt"
+        sub.write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n", encoding="utf-8")
+        from unittest import mock
+        def fake_to_webvtt(src, dst, ffmpeg=None):
+            Path(dst).write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhello\n", encoding="utf-8")
+            return True, ""
+        with mock.patch("app.subtitles.to_webvtt", side_effect=fake_to_webvtt):
+            with self.opener.open(self._url(f"/api/subtitles?id={self.fid}&token={TOKEN}"), timeout=5) as r:
+                body = json.loads(r.read().decode("utf-8"))
+            self.assertTrue(body["ok"])
+            self.assertEqual(len(body["result"]["subtitles"]), 1)
+            idx = body["result"]["subtitles"][0]["index"]
+            with self.opener.open(self._url(f"/api/subtitle/{self.fid}/{idx}?token={TOKEN}"), timeout=5) as r:
+                self.assertTrue(r.headers.get("Content-Type", "").startswith("text/vtt"))
+                self.assertIn("WEBVTT", r.read().decode("utf-8"))
+
+    def test_subtitle_vtt_rejects_bad_index(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.opener.open(self._url(f"/api/subtitle/{self.fid}/999?token={TOKEN}"), timeout=5)
+        self.assertEqual(cm.exception.code, 404)
+
+    def test_video_unbounded_range_is_capped(self):
+        req = urllib.request.Request(
+            self._url(f"/video/{self.fid}?token={TOKEN}"),
+            headers={"Range": "bytes=0-"},
+        )
+        with self.opener.open(req, timeout=5) as r:
+            cr = r.headers.get("Content-Range", "")
+            self.assertEqual(r.status, 206)
+            # 文件很小，封顶值大于文件时应仍返回整文件
+            self.assertIn(f"/{len(self.payload)}", cr)
+
     def test_cover_rejects_path_traversal(self):
         with self.assertRaises(urllib.error.HTTPError) as cm:
             self.opener.open(self._url("/cover/../../secret.jpg"), timeout=5)
@@ -351,6 +390,33 @@ class FrontendPwaTests(IsolatedDbTestCase):
     def test_player_has_landscape_fullscreen_rule(self):
         src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
         self.assertIn("orientation: landscape", src)
+
+    def test_remote_server_uses_http_11_and_caps_range(self):
+        src = (ROOT / "app" / "remote_server.py").read_text(encoding="utf-8")
+        # 回归：HTTP/1.0 + 无上界 Range 会让 Safari 暂停后卡在写 socket
+        self.assertIn('protocol_version = "HTTP/1.1"', src)
+        self.assertIn("MAX_RANGE_BYTES", src)
+        self.assertIn("end = min(end, start + MAX_RANGE_BYTES - 1)", src)
+
+    def test_player_has_stall_recovery_and_subtitle_picker(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        self.assertIn("stalled", src)
+        self.assertIn("function recover", src)
+        self.assertIn("/api/subtitles?id=", src)
+        self.assertIn("/api/subtitle/", src)
+        self.assertIn("showSubtitle", src)
+        self.assertIn("cache-video", src)
+
+    def test_sw_caches_video_chunks_and_subtitles(self):
+        src = (ROOT / "web" / "sw.js").read_text(encoding="utf-8")
+        self.assertIn("'cache-video'", src)
+        self.assertIn("CHUNK = 2 * 1024 * 1024", src)
+        self.assertIn("navigator.storage.estimate", src)
+        self.assertIn("Content-Range", src)
+
+    def test_pwa_registers_service_worker(self):
+        src = (ROOT / "web" / "pwa.js").read_text(encoding="utf-8")
+        self.assertIn("navigator.serviceWorker.register('/sw.js')", src)
 
     def test_player_probes_video_info_and_handles_transcode(self):
         src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
