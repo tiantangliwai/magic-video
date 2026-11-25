@@ -208,6 +208,20 @@ class ProgressTests(IsolatedDbTestCase):
         row = db.row("SELECT position_ms FROM watch_progress WHERE file_id = ?", (self.fid,))
         self.assertEqual(int(row["position_ms"]), 0)
 
+    def test_missing_duration_still_saves_resume(self):
+        # 回归：转码流 v.duration 是 Infinity/NaN 时前端只能报 position、duration_ms=0。
+        # 服务端不能因无时长就丢掉断点，否则「看了一半」在继续观看里查不到。
+        report_progress(self.fid, 600000, 0, False)  # 10 分钟，时长 0
+        row = db.row("SELECT position_ms, percent FROM watch_progress WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(row["position_ms"]), 600000)
+        self.assertEqual(float(row["percent"]), 0.0)
+
+    def test_missing_duration_beyond_intro_still_counts(self):
+        # 40 秒 > 片头保护 30 秒，即使无时长也记断点（20 秒仍在保护期内会记 0）
+        report_progress(self.fid, 40000, 0, False)
+        row = db.row("SELECT position_ms FROM watch_progress WHERE file_id = ?", (self.fid,))
+        self.assertEqual(int(row["position_ms"]), 40000)
+
     def test_repeated_report_updates_same_session(self):
         report_progress(self.fid, 100000, 1200000, False)
         report_progress(self.fid, 200000, 1200000, False)
@@ -523,3 +537,26 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn("v.error.code", src)
         self.assertIn("r.status === 401", src)
         self.assertIn("解码失败", src)
+
+    def test_player_reports_progress_on_timeupdate_not_interval(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        # 回归：setInterval 在 iOS 后台被节流 → 进度只报开头一两点就停，
+        # 「看了一半」在继续观看里查不到。改用 video 原生 timeupdate 事件驱动。
+        self.assertIn("addEventListener('timeupdate'", src)
+        self.assertNotIn("setInterval(function () { report(false); }", src)
+
+    def test_player_falls_back_duration_and_forces_completed_on_ended(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        # 转码流 duration 是 Infinity/NaN：用服务端 duration_ms 兜底，且无时长也照报 position
+        self.assertIn("durationMsFallback", src)
+        self.assertIn("function currentDurationMs", src)
+        # 无时长 / Infinity 时不能因 95% 比例算不出 completed，ended 事件显式强制完成
+        self.assertIn("function report(force, ended)", src)
+        self.assertIn("!!(ended ||", src)
+        self.assertIn("report(true, true)", src)
+
+    def test_player_uses_sendbeacon_for_progress(self):
+        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        # 切后台/关页时 fetch 会被取消，sendBeacon 保证进度落库
+        self.assertIn("navigator.sendBeacon", src)
+        self.assertIn("new Blob([payload]", src)

@@ -2312,3 +2312,30 @@ WebView，渲染线程被 JSON 解析 + 356 个大图解码占满。卡片实际
   双栈服务 HTTP 往返，无 IPv6 环境自动跳过）+ 3 个静态契约断言。增量 **631/631** 全绿，
   compileall + `node --check` 通过。文档见 `docs/PWA_DEPLOY.md` §2.1/故障速查。
   **需重启 PWA 远程服务进程生效**（改了 Python 服务端）。
+
+## 67. 修复 PWA 网页版看一半的视频进度不记录 / 无法继续观看（2026-11-25）
+
+用户反馈「网页版没有记录进度，看了一半的视频没办法继续观看」。真库取证：第 07 集
+`watch_progress.position_ms=0`、`percent=0.9`、`watch_sessions.max_ms=12963`——只上报了开头约 13 秒。
+
+根因在播放器 `web/player.html` 的上报逻辑（服务端 `report_progress` 本身没问题）：
+1. **依赖 `setInterval` + `play/pause` 事件**：iOS Safari 播放/切后台会节流甚至冻结 JS 定时器，
+   `play → setInterval(5s)` 往往只上报开头一两点就停，后半段进度全丢。
+2. **`duration` 无效就整体放弃上报**：`if (!v.duration || !isFinite(v.duration)) return;`——转码流
+   （家里蹲 BDRip HEVC-10bit 需转码）的 `v.duration` 常是 `Infinity`/`NaN`，直接不报。
+
+修复（前端 `web/player.html`）：
+- 改用 video 原生 **`timeupdate`** 事件驱动上报（~250ms 触发，不受后台节流），3 秒节流；
+  去掉 `setInterval`/`stop()`，`pause`/`ended`/`pagehide`/`visibilitychange` 仍强制上报。
+- 新 `currentDurationMs()`：`v.duration` 无效时用 `checkInfo()` 拿到的服务端 `duration_ms` 兜底；
+  **即使无时长也照报 `position_ms`**（服务端 `duration_ms=0` 时只要过了片头保护 30 秒就记断点）。
+- `ended` 事件显式 `report(true, true)` 强制 completed：转码流 duration 是 Infinity 时靠 95%
+  比例算不出完成，看完不清断点下一集就不会出现在继续观看。
+- 上报统一走 **`navigator.sendBeacon`**（失败回退 fetch），切后台/关页时 fetch 会被取消，
+  beacon 由浏览器保证投递。
+
+服务端无需改动（`duration=0` 已兼容）；补 2 个 `report_progress` 兼容用例 + 3 个前端契约断言。
+增量 **623/623** 全绿，compileall + `node --check`（含 player.html 内联脚本）通过。
+端到端验证：隔离库起服务 POST `duration_ms=0, position_ms=480000` → `get_continue_watching` 能查到该断点。
+**需重新打开播放页生效**（纯前端改动，PWA 若缓存旧页面需下拉刷新/清 `sw.js` 缓存）；
+历史那条约 13 秒的坏进度无法追溯补回，从现在起再看会正常记录。
