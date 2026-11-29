@@ -20,3 +20,6 @@ config.local.json
 # Obsidian 封面积累快照：md/manifest 入库，重资源只留本地（包里已有完整副本）
 /docs/封面积累_*.tar.gz
 /docs/知识积累/Magic Video/07 封面积累/封面图/
+
+# Rust workspace 编译产物（源码与 parity 数据仍入库）
+/rust/target/

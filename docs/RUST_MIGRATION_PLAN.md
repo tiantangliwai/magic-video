@@ -1,0 +1,123 @@
+# Magic Video → Rust 全量重写路线图
+
+> 文档性质：**决策与执行计划**（非交付文档，不进打包 `stage_docs()` 白名单）
+> 制定日期：2026-11-29 · 决策：用户选择「全量重写为 Rust」（路线 C）
+> 方法论：rust-anything skill 的「分块迁移 + 逐块行为对照（parity）」，禁止推倒式一次性替换
+> 相关文档：`docs/TAURI_MIGRATION_ASSESSMENT.md`（Tauri/React 评估，路线 B/C 对比）、`AGENTS.md`（需求基线，最高优先级）
+
+---
+
+## 0. 为什么是分块重写，而不是一次性替换
+
+全量重写成本实测估算 **6–12 人月**（后端 12–20 周、原生层 4–8 周、测试移植 8–16 周）。一次性替换会让产品在这段时间完全不可用，且没有中途验证点。本计划把重写拆成 **7 个阶段**，每阶段都满足：
+
+1. **可回滚**：新旧双实现并存，切换只改一个配置开关；
+2. **有 parity**：每块用现有 Python 测试 suites 做逐用例行为对照，输出逐条一致才签收；
+3. **不碰真实库**：所有验证走隔离测试库，遵守 `AGENTS.md` 数据库隔离铁律；
+4. **不升版本/不打包/不推送**：直到用户明确要求发版（AGENTS.md §3.0）。
+
+---
+
+## 1. 迁移基线（2026-11-29 实测）
+
+| 项 | 实测值 | 出处 |
+|---|---:|---|
+| Python 后端 | `app/` 34 模块 / 15,467 行 | `wc -l app/*.py` |
+| 最大模块 | `api.py` 3,506 行 / 129 公开方法 | 静态统计 |
+| 前端 | `web/` 5,756 行（`app.js` 4,043） | `wc -l web/*` |
+| 单元测试 | 60 文件 / 1,290 个测试方法 / 14,791 行 | 静态统计 |
+| 数据库 | 10 张表，SQLite WAL，`D:\magicvideo\library.db` | `app/db.py::SCHEMA` |
+| 原生能力 | 8 类：PotPlayer 控制/内嵌、WASAPI 蓝牙、回收站、DWM、Everything、自启、单实例、守护 | `AGENTS.md` §1/§8 |
+| Rust 工具链 | 本机已装 rustc/cargo 1.100.0，MSVC 14.44，SDK 10.0.26100（在 `D:\tool\SDK\`，需注入 PATH/CARGO_HOME/RUSTUP_HOME/LIB/INCLUDE） | 2026-11-29 实测，编译验证通过 |
+
+---
+
+## 2. Crate 划分与依赖拓扑
+
+采用 Cargo workspace，目录 `rust/`，与 Python 源码并存：
+
+```
+rust/
+├── Cargo.toml                 # workspace 根
+├── crates/
+│   ├── magic-text/            # 阶段 1：字符串归一化/相似度，PyO3 桥
+│   ├── magic-core/            # 阶段 2：config + 文件名解析（scanner/importer 解析层）
+│   ├── magic-tree/            # 阶段 3：library_tree 纯逻辑（剧集墙/媒体树）
+│   ├── magic-db/              # 阶段 4：rusqlite 数据层（含 WAL/事务/指纹）
+│   ├── magic-native/          # 阶段 5：windows-rs 原生层（Win32/COM/DWM/回收站）
+│   ├── magic-bridge/          # 阶段 6：Tauri/HTTP 桥接，暴露 129 个 command
+│   └── magic-app/             # 阶段 7：主程序/守护/远程服务三合一分发
+└── parity/                    # 跨语言对照测试（Python 驱动 + Rust 侧输出）
+```
+
+依赖方向单向：`text → core → tree → db → native → bridge → app`。底层 crate 不依赖上层，保证可独立验证。
+
+| Python 依赖 | Rust 对应 crate | 备注 |
+|---|---|---|
+| `sqlite3` | `rusqlite`（bundled） | 需复刻 WAL/busy_timeout/IMMEDIATE 事务 |
+| `pywebview` | `tao` + `wry` / Tauri | Windows 同为 WebView2 |
+| `pythonnet` / `ctypes` | `windows-rs` | COM vtable 需手写 |
+| `requests` | `reqwest` | |
+| `Pillow`（缩图） | `image` | 封面缩略图 |
+| `pycaw`/`comtypes` | `windows-rs` WASAPI | A2DP 真断链无公开 API，行为不变 |
+| `difflib.SequenceMatcher` | 自实现 | 必须逐条复刻 find_longest_match，不能用普通 LCS |
+| `re` | `regex`（支持 lookaround） | `_EP_TAIL_RE` 用了 `(?<!\d)` |
+| NFKC / 异体表 | `unicode-normalization` | `blacklist`/`metadata` 阶段才需要 |
+
+---
+
+## 3. 七阶段排期（1 人，±50%）
+
+| 阶段 | 内容 | 成本 | 退出条件（parity 门禁） |
+|---|---|---:|---|
+| **0 工具链** | 注入 PATH/CARGO_HOME/LIB/INCLUDE；建 workspace 骨架 | 0.5 天 | `cargo test` 跑通；Win32 链接验证通过（**已完成 2026-11-29**） |
+| **1 magic-text** | `textmatch.py` 11 函数 + 2 阈值 → Rust + PyO3 | 1–2 周 | 60+ 条 textmatch 断言逐条一致 |
+| **2 magic-core** | `config` + `scanner::parse_filename` + `importer` 解析层 | 2–3 周 | `test_scanner` / `test_importer` 解析断言一致 |
+| **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | `test_library_tree` 全绿 |
+| **4 magic-db** | `rusqlite` 复刻 10 表 + WAL/事务/指纹缓存 | 3–4 周 | 写路径 parity + 双进程并发用例一致 |
+| **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 真机手测 `MANUAL_CHECKLIST`，逐项对齐 |
+| **6 magic-bridge** | Tauri commands / HTTP 桥接暴露 129 方法 | 1–2 周 | 前端 136 处 `call()` 逐方法连通 |
+| **7 magic-app** | 主程序/守护/远程服务分发 + 打包链重做 | 2–3 周 | 安装包真机七步验收 |
+
+**合计 12–25 周（约 3–6 人月）**。阶段 1–3 是纯逻辑、风险最低，可先做；阶段 5（原生层）风险最高，最后做且保留 Python sidecar 作为退路。
+
+---
+
+## 4. Parity 验证方法论（每块必做）
+
+1. **Golden master**：用当前 Python 实现对一组输入批量跑出期望输出，存为 JSON 快照（`parity/golden/*.json`）。输入覆盖测试套件里的真实样本 + 边界脏输入。
+2. **Rust 侧对照**：同一批输入喂给 Rust 实现，逐条 diff。浮点比较用容差 `1e-9`，字符串精确比较。
+3. **双向随机模糊**：额外生成 1,000 组随机输入（含空串、零宽、全角、CJK 扩展、超长串），Python 与 Rust 对拍，不一致即中止。
+4. **隔离库**：涉及数据库的 parity 走临时库（`IsolatedDbTestCase` 等价机制），绝不碰 `D:\magicvideo\library.db`。
+5. **签收条件**：某块 Rust 实现对全部 golden + 模糊用例逐条一致，且 `cargo test` 全绿，才允许进入下一块。
+
+---
+
+## 5. 风险与回滚点
+
+| 风险 | 缓解 |
+|---|---|
+| `SequenceMatcher.ratio()` 语义复杂（autojunk、最长匹配块） | 阶段 1 重点复刻，模糊对拍兜底 |
+| `pythonnet` CLR 反射坑在 Rust 侧消失，但内嵌 HWND 契约需重建 | 阶段 7 真机手测，保留 Python sidecar 退路 |
+| 蓝牙 A2DP 真断链无公开 API | 行为对齐「提示开系统设置，不假装连上」，不追求能力增强 |
+| 1290 个测试需移植，工作量大 | 纯逻辑测试先用 parity JSON 对拍，不必逐个改写成 Rust 测试 |
+| 打包链（WiX + PyInstaller）需重做 | 阶段 7 单独处理，期间不破坏现有可交付包 |
+
+**回滚**：每阶段完成后在 `rust/` 保留新旧双实现，Python 侧通过环境变量 `MV_USE_RUST=1` 开关切换；任一 parity 失败即关开关回退 Python 实现，不影响用户。
+
+---
+
+## 6. 本次会话交付（2026-11-29）
+
+- ✅ 阶段 0：工具链检查 + 环境变量修正 + 真实编译验证通过
+- 🔄 阶段 1：`magic-text` crate 骨架 + parity 测试（进行中）
+- ⏳ 阶段 2–7：后续会话按排期推进
+
+---
+
+## 7. 铁律提醒（来自 AGENTS.md，迁移期间同样适用）
+
+- 日常迭代**只跑增量测试** `run_changed_tests.py`，禁止全量（除非本轮明确 push/tag/发版，或改了 `tests/base.py`/schema）。
+- 单测绝不碰真实库（`tests/db_guard.py` 全局拦截）。
+- 不主动推送、不升版本、不打 tag、不打包——除非用户明确要求。
+- 改动后补单测 + 增量全绿 + 更新功能说明 + 本地提交 + 记日志。
