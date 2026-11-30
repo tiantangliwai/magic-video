@@ -24,6 +24,12 @@ REQUIRED = [
     "is_render_endpoint", "configured_name", "error_result", "probe",
     "is_safe_video_path", "is_safe_directory", "is_dark", "unsupported", "no_window",
     "apply_result", "all_constants",
+    # 真 Win32（真机手测用；默认不接生产）
+    "win32_is_windows", "win32_guard", "win32_acquire", "win32_acquire_daemon",
+    "win32_activate", "win32_registry_status", "win32_registry_enable", "win32_registry_disable",
+    "win32_dwm_apply", "win32_trash", "win32_find_window", "win32_window_title",
+    "win32_send", "win32_find_main", "win32_embed_attach", "win32_embed_detach",
+    "win32_embed_status",
 ]
 
 
@@ -149,6 +155,25 @@ class MagicNativeTests(unittest.TestCase):
         self.assertEqual(c["POT_GET_TOTAL_TIME"], potplayer.POT_GET_TOTAL_TIME)
         self.assertEqual(c["POT_SEND_VIRTUAL_KEY"], potplayer.POT_SEND_VIRTUAL_KEY)
         self.assertEqual(c["DWMWA_COLOR_DEFAULT"], theme_native.DWMWA_COLOR_DEFAULT)
+
+    def test_10_win32_readonly_smoke(self):
+        """真 Win32 封装的只读安全冒烟：只调不改系统状态的函数。
+
+        会改状态的 enable/disable/dwm_apply/trash/embed_attach 只在真机手测清单里，
+        单测绝不触发（避免写注册表 / 切标题栏 / 删文件 / 改窗口父子关系）。
+        """
+        import sys
+        self.assertTrue(self.rust.win32_is_windows(), "当前应是 Windows 构建")
+        # 只读 / 进程内语义，可安全调用
+        self.assertIsInstance(self.rust.win32_acquire(), bool)
+        self.assertIsInstance(self.rust.win32_acquire_daemon(), bool)
+        self.assertIsInstance(self.rust.win32_find_main(True), int)
+        self.assertIsInstance(self.rust.win32_find_window(0), int)
+        status = self.rust.win32_embed_status()
+        self.assertIn("attached", status)
+        # 不存在句柄上读标题/发消息必须安全降级
+        self.assertEqual(self.rust.win32_window_title(0), "")
+        self.assertEqual(self.rust.win32_send(0, 0x5002, 0), 0)
 
 
 if __name__ == "__main__":

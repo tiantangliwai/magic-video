@@ -209,6 +209,87 @@ fn all_constants(py: Python<'_>) -> PyResult<PyObject> {
     }))
 }
 
+// ---- 真 Win32（仅供真机手测 / 诊断，默认不接生产） ----
+#[pyfunction]
+fn win32_is_windows() -> bool { crate::win32::is_windows() }
+
+#[pyfunction]
+fn win32_guard(py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::instance::guard_result())
+}
+
+#[pyfunction]
+fn win32_acquire() -> bool { crate::win32::instance::acquire() }
+
+#[pyfunction]
+fn win32_acquire_daemon() -> bool { crate::win32::instance::acquire_daemon() }
+
+#[pyfunction]
+#[pyo3(signature = (title = None))]
+fn win32_activate(title: Option<&str>) -> bool {
+    crate::win32::instance::activate_existing(title.unwrap_or(crate::win32::instance::WINDOW_TITLE))
+}
+
+#[pyfunction]
+fn win32_registry_status(command: &str, py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::registry::status_result(command))
+}
+
+#[pyfunction]
+fn win32_registry_enable(command: &str, py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::registry::enable_result(command))
+}
+
+#[pyfunction]
+fn win32_registry_disable(py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::registry::disable_result())
+}
+
+#[pyfunction]
+fn win32_dwm_apply(hwnd: i64, dark: bool, py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::dwm::apply(hwnd as isize, dark))
+}
+
+#[pyfunction]
+fn win32_trash(path: &str, py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::shell::trash_result(path))
+}
+
+#[pyfunction]
+fn win32_find_window(cached: i64) -> i64 {
+    crate::win32::potplayer_win::find_window(cached as isize) as i64
+}
+
+#[pyfunction]
+fn win32_window_title(hwnd: i64) -> String {
+    crate::win32::potplayer_win::window_title(hwnd as isize)
+}
+
+#[pyfunction]
+fn win32_send(hwnd: i64, code: u32, lparam: i64) -> i64 {
+    crate::win32::potplayer_win::send(hwnd as isize, code, lparam as isize)
+}
+
+#[pyfunction]
+fn win32_find_main(require_visible: bool) -> i64 {
+    crate::win32::embed::find_main_window(require_visible) as i64
+}
+
+#[pyfunction]
+fn win32_embed_attach(pot: i64, main: i64, x: i32, y: i32, w: i32, h: i32, py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::embed::attach_locked(pot as isize, main as isize, [x, y, w, h]))
+}
+
+#[pyfunction]
+fn win32_embed_detach(py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::embed::detach_locked())
+}
+
+#[pyfunction]
+fn win32_embed_status(py: Python<'_>) -> PyResult<PyObject> {
+    val_to_py(py, crate::win32::embed::status_locked())
+}
+
 #[pymodule]
 fn magic_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // runtime
@@ -244,5 +325,23 @@ fn magic_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(apply_result, m)?)?;
     // constants
     m.add_function(wrap_pyfunction!(all_constants, m)?)?;
+    // 真 Win32（真机手测）
+    m.add_function(wrap_pyfunction!(win32_is_windows, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_guard, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_acquire, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_acquire_daemon, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_activate, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_registry_status, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_registry_enable, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_registry_disable, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_dwm_apply, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_trash, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_find_window, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_window_title, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_send, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_find_main, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_embed_attach, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_embed_detach, m)?)?;
+    m.add_function(wrap_pyfunction!(win32_embed_status, m)?)?;
     Ok(())
 }

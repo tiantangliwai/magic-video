@@ -23,6 +23,14 @@ fn arg_i64(v: &Value, key: &str) -> Result<i64, String> {
     v.get(key).and_then(Value::as_i64).ok_or_else(|| format!("missing int arg: {}", key))
 }
 
+fn arg_isize(v: &Value, key: &str) -> Result<isize, String> {
+    Ok(arg_i64(v, key)? as isize)
+}
+
+fn arg_i32(v: &Value, key: &str) -> Result<i32, String> {
+    Ok(arg_i64(v, key)? as i32)
+}
+
 fn arg_f64(v: &Value, key: &str) -> Result<f64, String> {
     v.get(key).and_then(Value::as_f64).ok_or_else(|| format!("missing float arg: {}", key))
 }
@@ -176,6 +184,33 @@ fn run_op(v: &Value) -> Result<Value, String> {
             arg_bool(v, "dark")?,
             arg_i64(v, "hwnd")?,
         )),
+        // ---- 真 Win32（仅供真机手测，绝不进 parity 脚本） ----
+        "win32_is_windows" => Ok(json!(magic_native::win32::is_windows())),
+        "win32_guard" => Ok(magic_native::win32::instance::guard_result()),
+        "win32_acquire" => Ok(json!(magic_native::win32::instance::acquire())),
+        "win32_acquire_daemon" => Ok(json!(magic_native::win32::instance::acquire_daemon())),
+        "win32_activate" => Ok(json!(magic_native::win32::instance::activate_existing(
+            arg_opt_str(v, "title").unwrap_or(magic_native::win32::instance::WINDOW_TITLE)
+        ))),
+        "win32_registry_status" => Ok(magic_native::win32::registry::status_result(&arg_str(v, "command")?)),
+        "win32_registry_enable" => Ok(magic_native::win32::registry::enable_result(&arg_str(v, "command")?)),
+        "win32_registry_disable" => Ok(magic_native::win32::registry::disable_result()),
+        "win32_dwm_apply" => Ok(magic_native::win32::dwm::apply(arg_isize(v, "hwnd")?, arg_bool(v, "dark")?)),
+        "win32_trash" => Ok(magic_native::win32::shell::trash_result(&arg_str(v, "path")?)),
+        "win32_find_window" => Ok(magic_native::win32::potplayer_win::find_result(arg_isize(v, "cached")?)),
+        "win32_window_title" => Ok(json!(magic_native::win32::potplayer_win::window_title(arg_isize(v, "hwnd")?))),
+        "win32_send" => Ok(magic_native::win32::potplayer_win::send_result(
+            arg_isize(v, "hwnd")?, arg_i64(v, "code")? as u32, arg_i64(v, "lparam").unwrap_or(0) as isize,
+        )),
+        "win32_find_main" => Ok(json!(magic_native::win32::embed::find_main_window(
+            arg_bool(v, "require_visible").unwrap_or(true)
+        ))),
+        "win32_embed_attach" => Ok(magic_native::win32::embed::attach_locked(
+            arg_isize(v, "pot")?, arg_isize(v, "main")?,
+            [arg_i32(v, "x")?, arg_i32(v, "y")?, arg_i32(v, "w")?, arg_i32(v, "h")?],
+        )),
+        "win32_embed_detach" => Ok(magic_native::win32::embed::detach_locked()),
+        "win32_embed_status" => Ok(magic_native::win32::embed::status_locked()),
         _ => Err(format!("unknown op: {}", op)),
     }
 }

@@ -10,6 +10,7 @@ pub mod fileops;
 pub mod potplayer;
 pub mod runtime;
 pub mod theme;
+pub mod win32;
 
 #[cfg(feature = "python")]
 pub mod python;

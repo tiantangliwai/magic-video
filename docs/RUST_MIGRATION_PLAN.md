@@ -75,7 +75,7 @@ rust/
 | **2 magic-core** | `scanner::parse_filename` + `importer` 解析层（12 纯函数） | 2–3 周 | 双重 960 条 parity 全一致（CLI + PyO3），6 单测全绿；**已完成 2026-11-30**（PyO3 就绪，默认未接生产，见 §9） |
 | **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | 双重 51 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（PyO3 可回滚切换，默认 Python，见 §10） |
 | **4 magic-db** | `rusqlite` 复刻 SQLite 底座 + 11 表 + WAL/迁移/设置 | 3–4 周 | 双重 27 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（底座可回滚切换，默认 Python，见 §11；指纹缓存/跨进程事务留后续阶段） |
-| **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 第一批纯逻辑底座已完成（双重 237 条 parity + 9 单测全绿，见 §12）；真 Win32 调用仍需真机手测 `MANUAL_CHECKLIST`，逐项对齐 |
+| **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 第一批纯逻辑底座（双重 237 条 parity）+ 第二批真 Win32 封装（编译 + 真机只读验证 PotPlayer 状态读取通过）均已完成，10 单测全绿（见 §12/§13）；改状态的真机项（`MANUAL_CHECKLIST` 见 §13）仍需人工逐项验收 |
 | **6 magic-bridge** | Tauri commands / HTTP 桥接暴露 129 方法 | 1–2 周 | 前端 136 处 `call()` 逐方法连通 |
 | **7 magic-app** | 主程序/守护/远程服务分发 + 打包链重做 | 2–3 周 | 安装包真机七步验收 |
 
@@ -114,8 +114,9 @@ rust/
 - ✅ 阶段 2（2026-11-30）：`magic-core` 12 个纯函数重写 + PyO3 扩展 + 双重 960 条 parity 对拍全绿
 - ✅ 阶段 3（2026-11-30）：`magic-tree` 剧集树/目录树重写 + PyO3 扩展 + 双重 51 条 parity 对拍全绿
 - ✅ 阶段 4（2026-11-30）：`magic-db` SQLite 底座重写 + PyO3 扩展 + 双重 27 条 parity 对拍全绿
-- ✅ 阶段 5 第一批（2026-11-30）：`magic-native` 纯逻辑底座（runtime/potplayer/bluetooth/fileops/theme + 常量），双重 237 条 parity + 9 单测全绿；真 Win32 调用留后续切片（见 §12）
-- ⏳ 阶段 5 剩余真 Win32 切片 + 阶段 6–7：后续会话按排期推进
+- ✅ 阶段 5 第一批（2026-11-30）：`magic-native` 纯逻辑底座（runtime/potplayer/bluetooth/fileops/theme + 常量），双重 237 条 parity + 9 单测全绿（见 §12）
+- ✅ 阶段 5 第二批（2026-11-30）：真 Win32 封装（单实例互斥体 / 注册表自启 / DWM 标题栏 / 回收站 / PotPlayer 消息 / 窗口嵌入），windows-sys 0.59 编译级验证 + 真机只读验证（PotPlayer 状态读取通过），10 单测全绿；默认不切流（见 §13）
+- ⏳ 阶段 5 真机手测清单（§13，人工执行）+ 阶段 6–7：后续会话按排期推进
 
 ---
 
@@ -322,3 +323,51 @@ python run_changed_tests.py                      # 项目增量门禁
 - Python 的 `round(x, 2)` 用十进制正确舍入（half-even on decimal repr），Rust 侧用 `format!("{:.2}")` 对齐，避免 `x*100` 二进制误差（`2.675` 曾差 0.01，已修）。
 - Windows 路径拼接用反斜杠（`pathlib` 语义），CLI 按 root 是否含 `\` 决定分隔符。
 - `binding` / `speed_step` / `configured_name` 依赖 `db.get_setting`，parity 脚本 monkeypatch 注入外部值，Rust 侧接收显式 override 参数。
+
+---
+
+## 13. 阶段 5 第二批 magic-native 真 Win32 封装（2026-11-30）
+
+**已实现**：`rust/crates/magic-native/src/win32/` 用 `windows-sys 0.59` 封装真实 Windows API，逐函数对标 `app/` 对应实现：
+
+| 模块 | 对应 Python | 封装的 Win32 API |
+|---|---|---|
+| `instance` | `single_instance.py` | `CreateMutexW`（主/守护双互斥体，句柄进程生命周期持有）、`FindWindowW` + `ShowWindow(SW_RESTORE)` + `SetForegroundWindow` |
+| `registry` | `autostart.py` | `RegOpenKeyExW` / `RegCreateKeyExW` / `RegQueryValueExW` / `RegSetValueExW` / `RegDeleteValueW`（HKCU Run，缺值视为已禁用） |
+| `dwm` | `theme_native.py` | `DwmSetWindowAttribute`（attr 20 失败回退 19；dark 写 34/35/36 颜色，light 复位 `COLOR_DEFAULT`） |
+| `shell` | `file_ops.py` | `SHFileOperationW`（`FO_DELETE` + `FOF_ALLOWUNDO`；失败即失败，**绝不永久删除**） |
+| `potplayer_win` | `potplayer.py` | `FindWindowW`（类名匹配 + 子窗口回退）、`GetWindowTextW`、`SendMessageTimeoutW`（300ms + SMTO_ABORTIFHUNG）、`PostMessageW` + `MapVirtualKeyW`（虚拟键优先，WM_KEYDOWN/UP 回退） |
+| `embed` | `embedded_player.py` | `EnumWindows` + PID/标题找主窗、`Get/SetWindowLongW`、`GetParent`/`SetParent`、`GetWindowRect`、`SetWindowPos`、`ShowWindow`；attach/detach/sync 状态机含失败即还原约束 |
+
+**验证层级**（这批无法离线对拍，按风险分层验证）：
+1. **编译级**：`cargo build -p magic-native`（CLI + `--features python --release` 扩展）全绿，零警告；所有 Win32 API 签名经 windows-sys 0.59 类型检查。
+2. **真机只读验证**（2026-11-30 在本机实测，结果记录在案）：
+   - `win32_find_window` 命中真实 PotPlayer 窗口（HWND 592630），`win32_window_title` 正确读出窗口标题；
+   - `win32_send(TOTAL=0x5002/CURRENT=0x5004/PLAY_STATUS=0x5006)` 分别返回时长 1441109ms、位置 504650ms、状态 1（暂停）——**证明命令码、句柄转换、SendMessageTimeoutW 在真实播放器上工作正常**；
+   - `win32_acquire`/`win32_acquire_daemon` 返回 false（本机已有主程序与守护实例持锁），`win32_guard` 返回 false——**正确的单实例行为**；
+   - `win32_find_main` 在无 pywebview 窗口的 CLI 进程里返回 0，`win32_embed_status` 返回未 attach——空态正确。
+3. **单测**：`tests/test_magic_native.py` 10/10（新增真机只读冒烟，只调不改系统状态的函数；enable/disable/dwm_apply/trash/embed_attach 不进单测）。
+
+**默认不切流**：与第一批同理，真 Win32 函数通过 `magic_native.pyd` 暴露（前缀 `win32_`），仅供诊断与真机手测，生产仍是纯 Python。切换须在阶段 6/7 架构改造时统一编排。
+
+**MANUAL_CHECKLIST（真机手测，需人工逐项执行，单测/parity 覆盖不到）**：
+
+命令行入口：`rust/target/debug/native_parity_cli.exe`，每行一条 JSON（见源码 `run_op` 的 `win32_*` 分支），或调用 `app/magic_native.pyd` 的 `win32_*` 函数。
+
+- [ ] **单实例**：主程序已运行时再启动 → `win32_guard` 应返回 false 且已有窗口被置前；退出主程序后 → 应返回 true。守护同理（`win32_acquire_daemon`）。
+- [ ] **自启注册表**：`win32_registry_status` 只读核对；`win32_registry_enable "<cmd>"` 后到 `regedit` 核对 `HKCU\...\Run\MagicVideoDaemon`；`win32_registry_disable` 后核对值消失（重复 disable 应仍 ok=true）。测完清理。
+- [ ] **DWM 标题栏**：`win32_dwm_apply <hwnd> true` 深色 / `false` 浅色，观察标题栏、边框、标题文字随主题变化且系统偏好变化后不被刷白；旧系统 attr 20 失败应回退 19。
+- [ ] **回收站**：`win32_trash "<某个测试视频绝对路径>"` → 文件进回收站可还原、数据库记录不删；传系统目录路径应被 `is_safe_video_path` 前置拦截（Rust 侧不重复校验，由调用方保证）。
+- [ ] **PotPlayer 控制**：起播后 `win32_send` 读状态、调播放/暂停/倍速；内嵌后（`win32_embed_attach`）顶栏按钮仍生效；`win32_embed_detach` 后无孤儿 WS_CHILD 窗口；退出程序不留嵌入残留。
+- [ ] **蓝牙切默认**：在设置里配好音箱名后起播，验证 ACTIVE/LINK_DOWN/SWITCHED 三态（PyCaw COM 部分仍在 Python sidecar，Rust 首批只做探测判定，见 §12）。
+
+**验证命令**：
+
+```bash
+cargo build -p magic-native --bin native_parity_cli
+cargo build --features python --release -p magic-native
+python rust/parity/run_native_parity.py          # 纯逻辑 237 条（回归确认 win32 模块未影响）
+python rust/parity/verify_native_pyd.py          # 纯逻辑 .pyd 237 条
+python -m unittest tests.test_magic_native -v    # 10 用例（含真机只读冒烟）
+python run_changed_tests.py                      # 项目增量门禁
+```
