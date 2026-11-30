@@ -162,6 +162,12 @@ with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(api_mod, "datet
         check(f"get_watched_list({limit},{keyword!r})", api.get_watched_list(limit, keyword),
               rs.get_watched_list(DB, limit, keyword, state))
 
+for keyword, limit in [("", 300), ("芙莉莲", 300), ("mkv", 2)]:
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        py = api.get_media_files(keyword, limit)
+    check(f"get_media_files({keyword!r},{limit})", py, rs.get_media_files(DB, keyword, limit, "cn", state))
+
 from app import scanner, metadata
 with mock.patch.object(config, "DB_PATH", DB):
     check("get_directories()", scanner.list_directories(), rs.get_directories(DB))

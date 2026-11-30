@@ -121,6 +121,19 @@ fn scrape_cache_stats_py(py: Python<'_>, db_path: Option<&str>, now: Option<&str
     to_py(py, &crate::scrape_cache_stats(text(db_path), text(now)))
 }
 
+#[pyfunction(name = "get_media_files")]
+#[pyo3(signature = (db_path, keyword, limit, pref, state))]
+fn get_media_files_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    keyword: Option<&str>,
+    limit: i64,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_media_files(text(db_path), text(keyword), limit, text(pref), &state_from(state)?))
+}
+
 #[pymodule]
 fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_versions_py, m)?)?;
@@ -133,5 +146,6 @@ fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_watched_list_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_directories_py, m)?)?;
     m.add_function(wrap_pyfunction!(scrape_cache_stats_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_media_files_py, m)?)?;
     Ok(())
 }

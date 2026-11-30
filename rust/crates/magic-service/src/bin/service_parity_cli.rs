@@ -47,6 +47,9 @@ fn run_op(v: &Value) -> Value {
         }
         "get_directories" => magic_service::get_directories(&db),
         "scrape_cache_stats" => magic_service::scrape_cache_stats(&db, &now),
+        "get_media_files" => magic_service::get_media_files(
+            &db, &arg_str(v, "keyword"), arg_i64(v, "limit", 300), &pref, &state,
+        ),
         other => json!({"error": format!("unknown op: {}", other)}),
     }
 }

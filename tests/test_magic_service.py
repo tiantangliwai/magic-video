@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PYD = ROOT / "app" / "magic_service.pyd"
 
 REQUIRED = ["get_versions", "get_stats", "get_history", "get_watch_stats", "get_watch_calendar",
-            "get_work_meta", "get_episode_review", "get_watched_list", "get_directories", "scrape_cache_stats"]
+            "get_work_meta", "get_episode_review", "get_watched_list", "get_directories", "scrape_cache_stats",
+            "get_media_files"]
 FROZEN_NOW = "2026-11-30 14:35:10"
 FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
 
@@ -223,6 +224,14 @@ class MagicServiceTests(unittest.TestCase):
              mock.patch.object(db, "now", lambda: FROZEN_NOW):
             py = metadata.scrape_cache_stats()
         self.assertEqual(_norm(py), _norm(self.rust.scrape_cache_stats(self.db_path, FROZEN_NOW)))
+
+    def test_14_get_media_files_align(self):
+        from app import config, blacklist
+        for keyword, limit in [("", 300), ("芙莉莲", 300), ("mkv", 2)]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                blacklist._CLAUSE_CACHE.clear()
+                py = self.api.get_media_files(keyword, limit)
+            self.assertEqual(_norm(py), _norm(self.rust.get_media_files(self.db_path, keyword, limit, "cn", self.state)))
 
 
 class MagicServiceSwitchTests(unittest.TestCase):

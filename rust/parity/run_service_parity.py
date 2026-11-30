@@ -231,6 +231,14 @@ for limit, keyword in [(500, ""), (1, ""), (500, "芙莉莲"), (500, "%"), (500,
     rs = run_cli({**COMMON, "op": "get_watched_list", "limit": limit, "keyword": keyword})
     check(f"get_watched_list({limit},{keyword!r})", py, rs)
 
+# get_media_files（平铺列表，SQL 粗筛 + display_title）
+for keyword, limit in [("", 300), ("芙莉莲", 300), ("mkv", 2), ("BDrip", 300)]:
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        py = api.get_media_files(keyword, limit)
+    rs = run_cli({**COMMON, "op": "get_media_files", "keyword": keyword, "limit": limit})
+    check(f"get_media_files({keyword!r},{limit})", py, rs)
+
 # get_directories（走 scanner.list_directories → db.rows）
 from app import scanner
 with mock.patch.object(config, "DB_PATH", DB):

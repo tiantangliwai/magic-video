@@ -647,3 +647,35 @@ pub fn scrape_cache_stats(db_path: &str, now: &str) -> Value {
     }
     json!({"total": total, "expired": expired, "by_status": Value::Object(by_status)})
 }
+
+// ============================================================================
+// get_media_files(keyword, limit) —— 平铺媒体文件列表
+// ============================================================================
+
+/// `get_media_files`：平铺列表，display_title + watch_progress 左连接 + blacklist SQL 粗筛。
+pub fn get_media_files(db_path: &str, keyword: &str, limit: i64, pref: &str, state: &BlacklistState) -> Value {
+    let like = format!("%{}%", keyword.trim());
+    let expr = display_title_expr(pref);
+    let (ban_sql, ban_params) = magic_blacklist::sql_clause("f", state);
+    let mut sql = format!(concat!(
+        "SELECT f.*, {expr} AS display_title, ",
+        "p.position_ms, p.percent, p.completed, p.last_played_at ",
+        "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id ",
+        "WHERE (f.filename LIKE ? OR COALESCE(f.title_guess,'') LIKE ? ",
+        "OR COALESCE(f.title_cn,'') LIKE ? OR COALESCE(f.custom_title,'') LIKE ?)"
+    ), expr = expr);
+    if !ban_sql.is_empty() {
+        sql.push_str(" AND ");
+        sql.push_str(&ban_sql);
+    }
+    sql.push_str(" ORDER BY f.id DESC LIMIT ?");
+    let mut params: Vec<Value> = vec![
+        Value::String(like.clone()), Value::String(like.clone()),
+        Value::String(like.clone()), Value::String(like),
+    ];
+    for p in &ban_params {
+        params.push(Value::String(p.clone()));
+    }
+    params.push(Value::from(limit));
+    Value::Array(query_rows(db_path, &sql, &params))
+}
