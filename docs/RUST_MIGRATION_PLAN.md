@@ -72,7 +72,7 @@ rust/
 |---|---|---:|---|
 | **0 工具链** | 注入 PATH/CARGO_HOME/LIB/INCLUDE；建 workspace 骨架 | 0.5 天 | `cargo test` 跑通；Win32 链接验证通过（**已完成 2026-11-29**） |
 | **1 magic-text** | `textmatch.py` 11 函数 + 2 阈值 → Rust + PyO3 | 1–2 周 | 1423 条 CLI 对拍 + 1423 条 .pyd 对拍全一致，cargo test 8/8；**已完成 2026-11-30**（含 PyO3 切换链路，默认仍 Python，见 §5） |
-| **2 magic-core** | `config` + `scanner::parse_filename` + `importer` 解析层 | 2–3 周 | `test_scanner` / `test_importer` 解析断言一致 |
+| **2 magic-core** | `scanner::parse_filename` + `importer` 解析层（12 纯函数） | 2–3 周 | 双重 960 条 parity 全一致（CLI + PyO3），6 单测全绿；**已完成 2026-11-30**（PyO3 就绪，默认未接生产，见 §9） |
 | **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | `test_library_tree` 全绿 |
 | **4 magic-db** | `rusqlite` 复刻 10 表 + WAL/事务/指纹缓存 | 3–4 周 | 写路径 parity + 双进程并发用例一致 |
 | **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 真机手测 `MANUAL_CHECKLIST`，逐项对齐 |
@@ -111,7 +111,8 @@ rust/
 
 - ✅ 阶段 0（2026-11-29）：工具链检查 + 环境变量修正 + 真实编译验证通过
 - ✅ 阶段 1（2026-11-30）：`magic-text` 完整重写 + PyO3 切换链路 + 双重 1423 条 parity 对拍全绿
-- ⏳ 阶段 2–7：后续会话按排期推进
+- ✅ 阶段 2（2026-11-30）：`magic-core` 12 个纯函数重写 + PyO3 扩展 + 双重 960 条 parity 对拍全绿
+- ⏳ 阶段 3–7：后续会话按排期推进
 
 ---
 
@@ -154,3 +155,36 @@ python run_changed_tests.py               # 项目增量门禁，20/20
 - 单测绝不碰真实库（`tests/db_guard.py` 全局拦截）。
 - 不主动推送、不升版本、不打 tag、不打包——除非用户明确要求。
 - 改动后补单测 + 增量全绿 + 更新功能说明 + 本地提交 + 记日志。
+
+---
+
+## 9. 阶段 2 magic-core 交付与接入说明（2026-11-30）
+
+**已实现 12 个纯函数**（`rust/crates/magic-core/`）：
+- scanner：`parse_filename`（季/集/年/tmdb/tvdb/来源/置信度 8 字段）、`should_ignore`、`under_prefix`
+- importer：`normalize_title`、`clean_line`、`clean_watched_title`、`_season_tokens`、`_looks_like_season_only`、`_movie_note`、`_season_key`、`_sync_key`、`_strip_episode_suffix`、`work_title_from_filename`、`episode_from_filename`、`parse_line`、`parse_text`、`_make_record`
+
+**关键 parity 修复**：Python `int("１２")`（全角）==12，Rust `char::to_digit` 只认 ASCII → `util::py_int()` 先 NFKC 归一化再解析。另需自实现 `splitlines`（Python 切 \v\f\x1c\x85\u2028 等）、Unicode `strip(chars)` 字符集、`max(..., key=len)` 并列取首、`OrderedDict` 去重保序。
+
+**构建 .pyd**（同阶段 1，工具链在 `D:/tool/SDK/cargo/bin`）：
+```bash
+cd rust && PYO3_PYTHON="D:/project/magic video/.venv/Scripts/python.exe" \
+  cargo build --release --features python -p magic-core --lib
+cp rust/target/release/magic_core.dll app/magic_core.pyd
+cargo build -p magic-core --bin core_parity_cli   # CLI 对拍用
+```
+`app/magic_core.pyd` 被 `*.py[cod]` gitignore，不入库；换机器/Python 版本需重编。
+
+**当前默认状态：纯 Python，未接入生产调用方**。与阶段 1 不同，阶段 2 的函数深度嵌入业务流程，且调用形式有两种：
+- `from .scanner import parse_filename`（library_tree.py:22）——直接导入函数，包级属性拦截**无法**覆盖；
+- `scanner.parse_filename(...)` / `importer.work_title_from_filename(...)`（subtitles/watcher/api）——模块属性调用。
+
+因此阶段 1 那种"零改动调用方"的包级切换对阶段 2 不适用。要接入须改 `app/scanner.py` / `app/importer.py` 在函数入口加 dispatch（约 12 处，2 个文件），风险高于阶段 1。即便 parity 全绿，集成层仍可能有差异（调用顺序、db 状态、异常传播）。**本阶段先交付"实现 + PyO3 扩展 + 双重 parity 验证"，生产保持纯 Python**；接入作为独立一步，待逐个函数灰度打开。
+
+**验证命令**（均不碰真实库）：
+```bash
+python rust/parity/run_core_parity.py          # Rust CLI vs Python，960 条
+python rust/parity/verify_core_pyd.py          # .pyd vs Python，960 条
+python -m unittest tests.test_magic_core -v    # 扩展 6 用例
+python run_changed_tests.py                    # 项目增量门禁，6/6
+```
