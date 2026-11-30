@@ -511,3 +511,90 @@ pub fn get_watch_calendar(
         "estimated_sessions": estimated_sessions,
     })
 }
+
+// ============================================================================
+// get_work_meta(work_keys) —— 批量作品标注
+// ============================================================================
+
+/// `get_work_meta`：work_key → {rating, tags, updated_at}。空 keys 直接返回空。
+pub fn get_work_meta(db_path: &str, work_keys: &[Value]) -> Value {
+    let keys: Vec<String> = work_keys
+        .iter()
+        .map(|v| py_str(Some(v)))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if keys.is_empty() {
+        return json!({"ok": true, "items": {}});
+    }
+    let marks = vec!["?"; keys.len()].join(",");
+    let sql = format!("SELECT work_key, rating, tags, updated_at FROM work_meta WHERE work_key IN ({})", marks);
+    let params: Vec<Value> = keys.into_iter().map(Value::String).collect();
+    let rows = query_rows(db_path, &sql, &params);
+    let mut items = Map::new();
+    for row in rows {
+        if let Value::Object(m) = row {
+            if let Some(key) = m.get("work_key").map(|v| py_str(Some(v))) {
+                items.insert(key, Value::Object(m));
+            }
+        }
+    }
+    json!({"ok": true, "items": Value::Object(items)})
+}
+
+// ============================================================================
+// get_episode_review(limit) —— 集数待确认
+// ============================================================================
+
+/// `get_episode_review`：低置信度集数文件，黑名单行过滤。
+/// `total` 是过滤**前**的行数（对齐 Python：filter_rows 后的列表 + len(rows)）。
+pub fn get_episode_review(db_path: &str, limit: i64, pref: &str, state: &BlacklistState) -> Value {
+    let limit = if limit == 0 { 200 } else { limit }; // Python `int(limit or 200)`
+    let limit = limit.max(1).min(1000);
+    let expr = display_title_expr(pref);
+    let sql = format!(concat!(
+        "SELECT f.id, f.filename, {expr} AS display_title, f.season_no, f.episode_no, ",
+        "f.episode_source, f.path ",
+        "FROM media_files f ",
+        "WHERE f.episode_confidence = 'low' AND COALESCE(f.deleted_at, '') = '' ",
+        "ORDER BY f.filename COLLATE NOCASE LIMIT ?"
+    ), expr = expr);
+    let rows = query_rows(db_path, &sql, &[Value::from(limit)]);
+    let total = rows.len();
+    let keys: Vec<String> = vec!["display_title".to_string(), "filename".to_string()];
+    let filtered = magic_blacklist::filter_rows(&rows, &keys, state);
+    json!({"ok": true, "rows": filtered, "total": total})
+}
+
+// ============================================================================
+// get_watched_list(limit, keyword) —— 看过的列表
+// ============================================================================
+
+/// `get_watched_list`：按作品名/中文名/原文/备注搜索，LIKE 转义字面量，黑名单过滤。
+/// size<=0 表示全部。
+pub fn get_watched_list(db_path: &str, limit: i64, keyword: &str, state: &BlacklistState) -> Value {
+    let size = limit; // Python try int(limit) except → 500；CLI/代理层保证已转 int
+    let kw = keyword.trim();
+    let mut sql = String::from("SELECT * FROM watched_list WHERE 1=1");
+    let mut params: Vec<Value> = Vec::new();
+    if !kw.is_empty() {
+        let escaped = kw.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let like = format!("%{}%", escaped);
+        sql.push_str(concat!(
+            " AND (title LIKE ? ESCAPE '\\' OR COALESCE(title_cn,'') LIKE ? ESCAPE '\\' ",
+            "OR COALESCE(raw_text,'') LIKE ? ESCAPE '\\' ",
+            "OR COALESCE(note,'') LIKE ? ESCAPE '\\')"
+        ));
+        for _ in 0..4 {
+            params.push(Value::String(like.clone()));
+        }
+    }
+    sql.push_str(" ORDER BY id DESC");
+    let rows = query_rows(db_path, &sql, &params);
+    let keys: Vec<String> = vec!["title".to_string(), "title_cn".to_string(), "raw_text".to_string()];
+    let filtered = magic_blacklist::filter_rows(&rows, &keys, state);
+    if size > 0 {
+        Value::Array(filtered.into_iter().take(size as usize).collect())
+    } else {
+        Value::Array(filtered)
+    }
+}

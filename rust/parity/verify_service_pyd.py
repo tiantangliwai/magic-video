@@ -96,6 +96,11 @@ for tid, title in [(1, "葬送的芙莉莲"), (2, "钢之炼金术师")]:
         "VALUES (?,?,?,?,?,?,?,?,?)",
         (tid, title, title, 1, 1, 12, "manual", "watched", FROZEN_NOW),
     )
+conn.execute("UPDATE media_files SET episode_confidence='low', episode_source='bracket' WHERE id IN (3,4)")
+conn.execute(
+    "INSERT INTO work_meta(work_key, rating, tags, updated_at) VALUES (?,?,?,?)",
+    ("葬送的芙莉莲", 9, "治愈,奇幻", FROZEN_NOW),
+)
 conn.commit()
 conn.close()
 
@@ -131,6 +136,16 @@ with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(api_mod, "datet
         blacklist._CLAUSE_CACHE.clear()
         check(f"get_watch_calendar({month!r})", api.get_watch_calendar(month),
               rs.get_watch_calendar(DB, month, "cn", state, FROZEN_NOW))
+    for keys in [[], ["葬送的芙莉莲"], ["葬送的芙莉莲", "不存在"]]:
+        check(f"get_work_meta({keys})", api.get_work_meta(keys), rs.get_work_meta(DB, keys))
+    for limit in [200, 0]:
+        blacklist._CLAUSE_CACHE.clear()
+        check(f"get_episode_review({limit})", api.get_episode_review(limit),
+              rs.get_episode_review(DB, limit, "cn", state))
+    for limit, keyword in [(500, ""), (1, ""), (500, "芙莉莲"), (0, "")]:
+        blacklist._CLAUSE_CACHE.clear()
+        check(f"get_watched_list({limit},{keyword!r})", api.get_watched_list(limit, keyword),
+              rs.get_watched_list(DB, limit, keyword, state))
 
 td.cleanup()
 

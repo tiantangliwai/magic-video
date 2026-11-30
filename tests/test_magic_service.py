@@ -23,7 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PYD = ROOT / "app" / "magic_service.pyd"
 
-REQUIRED = ["get_versions", "get_stats", "get_history", "get_watch_stats", "get_watch_calendar"]
+REQUIRED = ["get_versions", "get_stats", "get_history", "get_watch_stats", "get_watch_calendar",
+            "get_work_meta", "get_episode_review", "get_watched_list"]
 FROZEN_NOW = "2026-11-30 14:35:10"
 FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
 
@@ -93,6 +94,11 @@ def _build_db():
             "VALUES (?,?,?,?,?,?,?,?,?)",
             (tid, title, title, 1, 1, 12, "manual", "watched", FROZEN_NOW),
         )
+    conn.execute("UPDATE media_files SET episode_confidence='low', episode_source='bracket' WHERE id IN (3,4)")
+    conn.execute(
+        "INSERT INTO work_meta(work_key, rating, tags, updated_at) VALUES (?,?,?,?)",
+        ("葬送的芙莉莲", 9, "治愈,奇幻", FROZEN_NOW),
+    )
     conn.commit()
     conn.close()
     with mock.patch.object(config, "DB_PATH", path), mock.patch.object(db, "write_count", lambda: 0):
@@ -167,6 +173,29 @@ class MagicServiceTests(unittest.TestCase):
                 blacklist._CLAUSE_CACHE.clear()
                 py = self.api.get_watch_calendar(month)
             self.assertEqual(_norm(py), _norm(self.rust.get_watch_calendar(self.db_path, month, "cn", self.state, FROZEN_NOW)))
+
+    def test_09_get_work_meta_align(self):
+        from app import config
+        for keys in [[], ["葬送的芙莉莲"], ["葬送的芙莉莲", "不存在"]]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                py = self.api.get_work_meta(keys)
+            self.assertEqual(_norm(py), _norm(self.rust.get_work_meta(self.db_path, keys)))
+
+    def test_10_get_episode_review_align(self):
+        from app import config, blacklist
+        for limit in [200, 0]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                blacklist._CLAUSE_CACHE.clear()
+                py = self.api.get_episode_review(limit)
+            self.assertEqual(_norm(py), _norm(self.rust.get_episode_review(self.db_path, limit, "cn", self.state)))
+
+    def test_11_get_watched_list_align(self):
+        from app import config, blacklist
+        for limit, keyword in [(500, ""), (1, ""), (500, "芙莉莲"), (0, "")]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                blacklist._CLAUSE_CACHE.clear()
+                py = self.api.get_watched_list(limit, keyword)
+            self.assertEqual(_norm(py), _norm(self.rust.get_watched_list(self.db_path, limit, keyword, self.state)))
 
 
 class MagicServiceSwitchTests(unittest.TestCase):

@@ -77,6 +77,38 @@ fn get_watch_calendar_py(
     to_py(py, &crate::get_watch_calendar(text(db_path), text(month), text(pref), &state_from(state)?, text(now)))
 }
 
+#[pyfunction(name = "get_work_meta")]
+#[pyo3(signature = (db_path, work_keys))]
+fn get_work_meta_py(py: Python<'_>, db_path: Option<&str>, work_keys: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+    let keys = as_value(work_keys)?;
+    let arr = keys.as_array().cloned().unwrap_or_default();
+    to_py(py, &crate::get_work_meta(text(db_path), &arr))
+}
+
+#[pyfunction(name = "get_episode_review")]
+#[pyo3(signature = (db_path, limit, pref, state))]
+fn get_episode_review_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    limit: i64,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_episode_review(text(db_path), limit, text(pref), &state_from(state)?))
+}
+
+#[pyfunction(name = "get_watched_list")]
+#[pyo3(signature = (db_path, limit, keyword, state))]
+fn get_watched_list_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    limit: i64,
+    keyword: Option<&str>,
+    state: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_watched_list(text(db_path), limit, text(keyword), &state_from(state)?))
+}
+
 #[pymodule]
 fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_versions_py, m)?)?;
@@ -84,5 +116,8 @@ fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_history_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_watch_stats_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_watch_calendar_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_work_meta_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_episode_review_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_watched_list_py, m)?)?;
     Ok(())
 }

@@ -119,6 +119,15 @@ for tid, title in [(1, "葬送的芙莉莲"), (2, "钢之炼金术师")]:
         "VALUES (?,?,?,?,?,?,?,?,?)",
         (tid, title, title, 1, 1, 12, "manual", "watched", FROZEN_NOW),
     )
+# 集数待确认：低置信度文件（含一个黑名单命中项）
+conn.execute(
+    "UPDATE media_files SET episode_confidence='low', episode_source='bracket' WHERE id IN (3,4)"
+)
+# 作品标注
+conn.execute(
+    "INSERT INTO work_meta(work_key, rating, tags, updated_at) VALUES (?,?,?,?)",
+    ("葬送的芙莉莲", 9, "治愈,奇幻", FROZEN_NOW),
+)
 conn.commit()
 conn.close()
 
@@ -181,6 +190,29 @@ for month in ["2026-11", "2026-10", "bad", ""]:
         py = api.get_watch_calendar(month)
     rs = run_cli({**COMMON, "op": "get_watch_calendar", "month": month})
     check(f"get_watch_calendar({month!r})", py, rs)
+
+# get_work_meta
+for keys in [[], ["葬送的芙莉莲"], ["葬送的芙莉莲", "不存在", "钢之炼金术师"]]:
+    with mock.patch.object(config, "DB_PATH", DB):
+        py = api.get_work_meta(keys)
+    rs = run_cli({**COMMON, "op": "get_work_meta", "work_keys": keys})
+    check(f"get_work_meta({keys})", py, rs)
+
+# get_episode_review（limit 含 0→200 的 falsy 边界）
+for limit in [200, 1, 0]:
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        py = api.get_episode_review(limit)
+    rs = run_cli({**COMMON, "op": "get_episode_review", "limit": limit})
+    check(f"get_episode_review({limit})", py, rs)
+
+# get_watched_list（keyword LIKE 转义 + size<=0 全部）
+for limit, keyword in [(500, ""), (1, ""), (500, "芙莉莲"), (500, "%"), (500, "不存在"), (0, "")]:
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        py = api.get_watched_list(limit, keyword)
+    rs = run_cli({**COMMON, "op": "get_watched_list", "limit": limit, "keyword": keyword})
+    check(f"get_watched_list({limit},{keyword!r})", py, rs)
 
 # title_lang_pref=orig 分支：直接改隔离库的设置，Python 侧 _display_title_expr 会读到 orig，
 # CLI 侧注入 pref=orig，两边走同一分支。

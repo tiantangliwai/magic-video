@@ -2,6 +2,7 @@
 
 不修改 api.py 的方法体；通过 ``patch(Api)`` 在运行时把下列方法替换为 Rust 版：
 - get_versions / get_stats / get_history / get_watch_stats / get_watch_calendar
+- get_work_meta / get_episode_review / get_watched_list
 
 默认（未设 MAGIC_RS_SERVICE）调用 ``patch`` 是个 no-op，生产零影响。
 设置 MAGIC_RS_SERVICE=1 且 magic_service.pyd 存在时才替换；.pyd 缺失自动降级。
@@ -22,7 +23,7 @@ if os.environ.get("MAGIC_RS_SERVICE") == "1":
     try:
         from . import magic_service as _candidate
 
-        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "get_watch_stats"):
+        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "get_watched_list"):
             _rust = _candidate
     except (ImportError, OSError):
         _rust = None
@@ -71,11 +72,29 @@ def patch(api_cls) -> None:
             _state(), datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         ))
 
+    def get_work_meta(self, work_keys=None):
+        return dict(_rust.get_work_meta(_path(), [str(k) for k in (work_keys or [])]))
+
+    def get_episode_review(self, limit=200):
+        return dict(_rust.get_episode_review(
+            _path(), int(limit or 200), str(db.get_setting("title_lang_pref", "cn") or "cn"), _state(),
+        ))
+
+    def get_watched_list(self, limit=500, keyword=""):
+        try:
+            size = int(limit)
+        except (TypeError, ValueError):
+            size = 500
+        return list(_rust.get_watched_list(_path(), size, str(keyword or ""), _state()))
+
     for name, fn in [
         ("get_versions", get_versions),
         ("get_stats", get_stats),
         ("get_history", get_history),
         ("get_watch_stats", get_watch_stats),
         ("get_watch_calendar", get_watch_calendar),
+        ("get_work_meta", get_work_meta),
+        ("get_episode_review", get_episode_review),
+        ("get_watched_list", get_watched_list),
     ]:
         setattr(api_cls, name, fn)

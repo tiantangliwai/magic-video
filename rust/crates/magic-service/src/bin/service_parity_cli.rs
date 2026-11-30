@@ -35,6 +35,16 @@ fn run_op(v: &Value) -> Value {
         "get_watch_calendar" => {
             magic_service::get_watch_calendar(&db, &arg_str(v, "month"), &pref, &state, &now)
         }
+        "get_work_meta" => {
+            let keys = v.get("work_keys").and_then(Value::as_array).cloned().unwrap_or_default();
+            magic_service::get_work_meta(&db, &keys)
+        }
+        "get_episode_review" => {
+            magic_service::get_episode_review(&db, arg_i64(v, "limit", 200), &pref, &state)
+        }
+        "get_watched_list" => {
+            magic_service::get_watched_list(&db, arg_i64(v, "limit", 500), &arg_str(v, "keyword"), &state)
+        }
         other => json!({"error": format!("unknown op: {}", other)}),
     }
 }
