@@ -31,3 +31,12 @@ if _os.environ.get("MAGIC_RS_DB") == "1":
     from . import db_rs as db
 else:
     from . import db
+
+# Rust 迁移阶段 6 的切换点：blacklist 是展示层过滤纯函数，调用方统一写
+# ``from app import blacklist`` / ``from . import blacklist``，这里决定包属性指向。
+# - 未设环境变量 → 原来的纯 Python app/blacklist.py（默认，100% 向后兼容）
+# - MAGIC_RS_BLACKLIST=1 → app/blacklist_rs.py 代理（内部选 Rust .pyd，失败自动降级）
+if _os.environ.get("MAGIC_RS_BLACKLIST") == "1":
+    from . import blacklist_rs as blacklist
+else:
+    from . import blacklist

@@ -403,3 +403,36 @@ python run_changed_tests.py                      # 项目增量门禁
 ```
 
 **尚未迁移（阶段 6 后续 / 阶段 7）**：① 把 127 个业务方法的执行从 `Api` 搬进 Rust（约 55 个纯逻辑可优先，需补 `BEGIN IMMEDIATE` 跨进程事务与指纹缓存层）；② Tauri `#[command] bridge` + 前端 `call()` 换 transport（`invoke('bridge',{name,args})`），保留失败回退 pywebview；③ 内嵌播放器 HWND 在 Tauri 场景需重新注入；④ PWA 白名单 62 方法与脱敏边界必须随桥接一并保留。
+
+---
+
+## 15. 阶段 6 第二批起：业务方法全量 Rust 化（2026-11-30）
+
+用户明确要求「全部业务 Rust 化」。按四组只读诊断（api.py 127 方法逐条规格）确认：**约一半方法可离线 parity**（纯 DB / 纯字符串 / 本地文件缓存），另一半依赖真机 / GUI / 外部进程 / 网络（Win32 部分已在 `magic-native` 封装）。策略：按依赖分层逐批迁移，每批「隔离 parity + PyO3 + 可回滚代理 + 单测 + 本地提交」，真机 / GUI / 网络方法保留 Python sidecar 并在 §13 MANUAL_CHECKLIST 标注。
+
+### 15.1 blacklist 迁移完成（第一个业务模块）
+
+**已实现**：`rust/crates/magic-blacklist/` 完整复刻 `app/blacklist.py`（506 条异体字映射由 `_gen_blacklist_variants.py` 从源码 AST 自动提取，非手工转录）：
+
+| 函数 | 对齐要点 |
+|---|---|
+| `normalize_name` | NFKC → lower → translate（去 7 个连接符 + 异体字归并） |
+| `normalize_path` | 反斜杠转正斜杠、连续斜杠合一、小写、去首尾斜杠（不做异体字归并） |
+| `_fold` / `_short_word_hit` | 逐字符折叠并记录原文下标；短 ASCII 词（≤4）命中处左右原始字符都不能是英文字母（BDrip X264 不被 ipx 误伤） |
+| `match_text` / `hit` / `path_hit` | 名称「或」路径；路径片段按完整路径段边界（里番 不误伤 里番2） |
+| `filter_rows` | 只隐藏不删行；路径字段可选 |
+| `sql_clause` | 短词 GLOB 词边界 + 长词 LIKE ESCAPE + 路径段粗筛；开关关返回空片段 |
+| `build_state` / `status` | 词表切分去重、enabled 判定（`0/false/off/no/空` 为关） |
+
+**可回滚代理**：`app/blacklist_rs.py` —— 未设环境变量走纯 Python；`MAGIC_RS_BLACKLIST=1` 且 `.pyd` 存在则走 Rust（state 由 Python db 注入，按 `(DB_PATH, write_count)` 缓存，对齐 Python `_state()` 失效条件）；`.pyd` 缺失自动降级。调用方零改动。
+
+**验证全绿**：
+```bash
+python rust/parity/run_blacklist_parity.py     # Rust CLI vs Python，84 条
+python rust/parity/verify_blacklist_pyd.py     # .pyd vs Python，58 条
+python -m unittest tests.test_magic_blacklist -v  # 导出/对齐/边界/降级，11 用例
+python run_changed_tests.py                    # 项目增量门禁 113/113
+```
+全程 db_guard 守卫 + 离线 patch `get_setting/write_count/DB_PATH`，不碰真实库。
+
+**剩余批次**：watchlist（追剧列表 CRUD + 中文匹配）、backup/listimport（导入导出 IO + 格式解析）、service 聚合层（Api 中可离线 DB/纯逻辑方法）。真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框、资源管理器）保留 Python sidecar。
