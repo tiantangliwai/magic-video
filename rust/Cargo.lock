@@ -307,6 +307,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "magic-io"
+version = "0.1.0"
+dependencies = [
+ "magic-core",
+ "pyo3",
+ "pythonize",
+ "roxmltree",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "magic-native"
 version = "0.1.0"
 dependencies = [
@@ -528,6 +540,12 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "roxmltree"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3cd14fd5e3b777a7422cca79358c57a8f6e3a703d9ac187448d0daf220c2407f"
 
 [[package]]
 name = "rusqlite"

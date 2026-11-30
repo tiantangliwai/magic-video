@@ -49,3 +49,14 @@ if _os.environ.get("MAGIC_RS_WATCHLIST") == "1":
     from . import watchlist_rs as watchlist
 else:
     from . import watchlist
+
+# Rust 迁移阶段 6：listimport / backup 的纯解析函数走 magic_io.pyd；
+# parse_any 的 text 分支（含在线匹配）与文件 IO / DB 事务保留 Python。
+# - 未设环境变量 → 原来的纯 Python 模块（默认，向后兼容）
+# - MAGIC_RS_IO=1 → listimport_rs.py / backup_rs.py 代理（.pyd 缺失自动降级）
+if _os.environ.get("MAGIC_RS_IO") == "1":
+    from . import listimport_rs as listimport
+    from . import backup_rs as backup
+else:
+    from . import listimport
+    from . import backup

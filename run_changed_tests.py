@@ -59,9 +59,13 @@ IMPACT: dict[str, tuple[str, ...]] = {
     "app/library_tree_rs.py": ("tests.test_magic_tree", "tests.test_media_tree"),
     "app/blacklist_rs.py": ("tests.test_magic_blacklist", "tests.test_blacklist"),
     "app/watchlist_rs.py": ("tests.test_magic_watchlist", "tests.test_watchlist"),
+    "app/listimport_rs.py": ("tests.test_magic_io", "tests.test_listimport"),
+    "app/backup_rs.py": ("tests.test_magic_io", "tests.test_backup"),
     "app/importer.py": ("tests.test_importer", "tests.test_importer_realworld",
                         "tests.test_watched_cleanup", "tests.test_watched_list",
                         "tests.test_sync_dedupe", "tests.test_auto_sync"),
+    "app/listimport.py": ("tests.test_listimport", "tests.test_magic_io"),
+    "app/backup.py": ("tests.test_backup", "tests.test_magic_io"),
     "app/covers.py": ("tests.test_covers", "tests.test_watchlist", "tests.test_manual_cover",
                       "tests.test_websearch"),
     "app/watchlist.py": ("tests.test_watchlist", "tests.test_watched_folders",
@@ -89,7 +93,8 @@ IMPACT: dict[str, tuple[str, ...]] = {
     "app/websearch.py": ("tests.test_websearch", "tests.test_blacklist"),
     "app/__init__.py": ("tests.test_docs", "tests.test_magic_tree",
                         "tests.test_textmatch_rs", "tests.test_magic_db",
-                        "tests.test_magic_blacklist", "tests.test_magic_watchlist"),
+                        "tests.test_magic_blacklist", "tests.test_magic_watchlist",
+                        "tests.test_magic_io"),
 }
 
 # 前端是共用文件：只跑持有「界面静态契约」的模块，不扩散到全部 28 个模块。
@@ -164,6 +169,7 @@ def modules_for(path: str) -> set[str]:
         "crates/magic-bridge/": ("tests.test_magic_bridge",),
         "crates/magic-blacklist/": ("tests.test_magic_blacklist",),
         "crates/magic-watchlist/": ("tests.test_magic_watchlist",),
+        "crates/magic-io/": ("tests.test_magic_io",),
     }
     if path.startswith("rust/"):
         for prefix, mods in rust_crate_tests.items():

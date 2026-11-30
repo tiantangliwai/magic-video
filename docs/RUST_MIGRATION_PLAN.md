@@ -453,3 +453,30 @@ python -m unittest tests.test_magic_watchlist -v  # 7 用例（DB 隔离库）
 python run_changed_tests.py                    # 增量门禁 133/133
 ```
 全程 db_guard 守卫，DB 操作在临时库，绝不碰 `D:/magicvideo/library.db`。
+
+### 15.3 magic-io 迁移完成（listimport / backup 纯逻辑）
+
+**已实现**：`rust/crates/magic-io/` 复刻 `app/listimport.py` 与 `app/backup.py` 的纯解析函数（依赖 `roxmltree` 解析 MAL XML、`magic-core::util::nfkc` 对齐 Python 全角数字）：
+
+| 函数 | 对齐要点 |
+|---|---|
+| `detect_format` | 扩展名 + 内容特征，宁可退回 text |
+| `to_int` | `int(float(str(value).strip()))`，先 NFKC 让全角 `１２`→12 |
+| `parse_mal_xml` | MAL animelist.xml → 记录；跳过无标题条目；状态/集数进 note |
+| `parse_bangumi_json` / `_load_json_items` | 数组 / 单对象 / JSONL / 带逗号数组片段统一成条目 |
+| `parse_any` | 非 text 分支写 `format`；text 分支打 `delegate_to_python` 标记交 Python（含在线匹配） |
+| `normalize_rows` | 备份行只保留真实列 |
+| `safe_folder` | 非法字符→`_`、`strip(" .")`、空回退 `未命名`、截 80 字符 |
+
+**可回滚代理**：`app/listimport_rs.py` / `app/backup_rs.py` —— `MAGIC_RS_IO=1` 且 `.pyd` 存在时纯解析函数走 Rust；`parse_any` 的 text 分支（含在线词典）与文件 IO / DB 事务保留 Python；`.pyd` 缺失自动降级。调用方零改动。
+
+**验证全绿**：
+```bash
+python rust/parity/run_io_parity.py          # Rust CLI vs Python，58 条
+python rust/parity/verify_io_pyd.py          # .pyd vs Python，58 条
+python -m unittest tests.test_magic_io -v    # 导出/对齐/委托/降级，11 用例
+python run_changed_tests.py                  # 增量门禁 118/118
+```
+XML 解析错误文案属第三方解析器细节（Python=expat / Rust=roxmltree），parity 按结构对齐、文案归一化为占位符，不逐字比对。全程 db_guard 守卫，不碰库、不联网。
+
+**剩余批次**：`magic-service` 聚合层（Api 中可离线 DB / 纯逻辑方法：watch state / history / work_meta / episode / directory / watchlist 聚合）。真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框）保留 Python sidecar。
