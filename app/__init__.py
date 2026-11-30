@@ -40,3 +40,12 @@ if _os.environ.get("MAGIC_RS_BLACKLIST") == "1":
     from . import blacklist_rs as blacklist
 else:
     from . import blacklist
+
+# Rust 迁移阶段 6：watchlist 是可回滚代理。纯字符串 + 简单 DB CRUD 走 Rust；
+# match_files/media_index/items 保留 Python（依赖 MediaIndex 派生字段，跨语言传输成本高）。
+# - 未设环境变量 → 原来的纯 Python app/watchlist.py（默认，向后兼容）
+# - MAGIC_RS_WATCHLIST=1 → app/watchlist_rs.py 代理（.pyd 缺失自动降级）
+if _os.environ.get("MAGIC_RS_WATCHLIST") == "1":
+    from . import watchlist_rs as watchlist
+else:
+    from . import watchlist

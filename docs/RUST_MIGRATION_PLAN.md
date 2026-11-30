@@ -436,3 +436,20 @@ python run_changed_tests.py                    # 项目增量门禁 113/113
 全程 db_guard 守卫 + 离线 patch `get_setting/write_count/DB_PATH`，不碰真实库。
 
 **剩余批次**：watchlist（追剧列表 CRUD + 中文匹配）、backup/listimport（导入导出 IO + 格式解析）、service 聚合层（Api 中可离线 DB/纯逻辑方法）。真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框、资源管理器）保留 Python sidecar。
+
+### 15.2 watchlist 迁移完成
+
+**已实现**：`rust/crates/magic-watchlist/` 复刻 `app/watchlist.py`：
+- 纯逻辑：clean_line / parse_sections（分段去重）/ preview / match_files（关键词优先级 + 词序兜底，复用 magic-text 的 query_variants / loose_title_hit）/ items 内存匹配。
+- DB CRUD（magic-db 原语，接收显式 db_path）：import_text / add / set_downloaded / rename / remove / move / move_top / media_haystacks（复用 magic-blacklist 粗筛）。
+
+**可回滚代理**：`app/watchlist_rs.py` —— `MAGIC_RS_WATCHLIST=1` 时纯字符串 + 简单 DB CRUD 走 Rust；match_files/media_index/items 保留 Python（依赖 MediaIndex 派生字段，跨语言传输成本高，内部已复用 textmatch Rust 后端）；.pyd 缺失降级。调用方零改动。
+
+**验证全绿**：
+```bash
+python rust/parity/run_watchlist_parity.py     # Rust CLI vs Python，40 条（DB 用双隔离库）
+python rust/parity/verify_watchlist_pyd.py     # .pyd vs Python，17 条
+python -m unittest tests.test_magic_watchlist -v  # 7 用例（DB 隔离库）
+python run_changed_tests.py                    # 增量门禁 133/133
+```
+全程 db_guard 守卫，DB 操作在临时库，绝不碰 `D:/magicvideo/library.db`。

@@ -18,7 +18,7 @@ use serde_json::Value;
 pub mod python;
 
 /// 黑名单运行时快照（对应 Python `_state()` 的 keywords/norm/paths/enabled）。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct State {
     pub keywords: Vec<String>,
     pub norm: Vec<String>,
