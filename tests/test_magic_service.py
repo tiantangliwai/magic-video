@@ -1,0 +1,204 @@
+"""Rust 迁移阶段 6：magic_service 扩展与 Api 只读方法代理的回归契约。
+
+守护：
+1. app/magic_service.pyd 可加载且导出 5 个方法；
+2. 5 个只读方法（get_versions/get_stats/get_history/get_watch_stats/
+   get_watch_calendar）在隔离库上与 Python 一致；
+3. 切换层默认纯 Python、MAGIC_RS_SERVICE=1 走 Rust、.pyd 缺失降级。
+全程隔离库 + db_guard，绝不碰真实库 D:/magicvideo/library.db。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib
+import importlib.util
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+import unittest.mock as mock
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PYD = ROOT / "app" / "magic_service.pyd"
+
+REQUIRED = ["get_versions", "get_stats", "get_history", "get_watch_stats", "get_watch_calendar"]
+FROZEN_NOW = "2026-11-30 14:35:10"
+FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
+
+
+def _load_rust():
+    try:
+        return importlib.import_module("app.magic_service")
+    except ImportError:
+        spec = importlib.util.spec_from_file_location("magic_service", PYD)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+
+class FrozenDateTime(dt.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return FROZEN_DT
+
+
+def _build_db():
+    """构造隔离库，返回 (db_path, state, tempdir)。"""
+    from app import blacklist, config, db
+
+    td = tempfile.TemporaryDirectory(prefix="magic-service-test-")
+    path = str(Path(td.name) / "test.db")
+    conn = sqlite3.connect(path)
+    conn.executescript(db.SCHEMA)
+    for key, val in [
+        ("title_lang_pref", "cn"), ("blacklist_enabled", "1"),
+        ("video_blacklist", "里番, ipx"), ("video_blacklist_paths", "/tmp/banned"),
+    ]:
+        conn.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,?,?)", (key, val, FROZEN_NOW))
+    media = [
+        (1, "a.mkv", "葬送的芙莉莲", "葬送的芙莉莲", 1, 12, 1000),
+        (2, "b.mkv", "Fullmetal Alchemist", "钢之炼金术师", 1, 12, 900),
+        (3, "c.mkv", "BDrip X264", "BDrip X264", 2, 5, 800),
+        (4, "d.mkv", "里番 test", "里番 test", 1, 3, 700),
+        (6, "f.mkv", "版本A", "版本A", 1, 7, 500),
+        (7, "g.mkv", "版本B", "版本B", 1, 7, 400),
+    ]
+    for mid, fn, guess, cn, season, ep, size in media:
+        conn.execute(
+            "INSERT INTO media_files(id,filename,title_guess,title_cn,season_no,episode_no,size,path) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (mid, fn, guess, cn, season, ep, size, f"/media/{fn}"),
+        )
+    for fid, pos, comp, pct in [(1, 300000, 0, 20), (2, 900000, 1, 100), (6, 0, 0, 0)]:
+        conn.execute(
+            "INSERT INTO watch_progress(file_id,position_ms,completed,percent,last_played_at) VALUES (?,?,?,?,?)",
+            (fid, pos, comp, pct, FROZEN_NOW),
+        )
+    sessions = [
+        (1, 1, "2026-11-30 10:00:00", 300000, 0, 300000, 300000),
+        (2, 2, "2026-11-29 09:00:00", 600000, 0, 600000, 600000),
+        (3, 3, "2026-11-28 08:00:00", 0, 0, 180000, 180000),
+        (4, 4, "2026-11-27 07:00:00", 120000, 0, 120000, 600000),
+    ]
+    for sid, fid, started, watched, frm, to, mx in sessions:
+        conn.execute(
+            "INSERT INTO watch_sessions(id,file_id,started_at,watched_ms,from_ms,to_ms,max_ms) VALUES (?,?,?,?,?,?,?)",
+            (sid, fid, started, watched, frm, to, mx),
+        )
+    for tid, title in [(1, "葬送的芙莉莲"), (2, "钢之炼金术师")]:
+        conn.execute(
+            "INSERT INTO watched_list(id,title,title_cn,season_no,episode_from,episode_to,source,status,imported_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (tid, title, title, 1, 1, 12, "manual", "watched", FROZEN_NOW),
+        )
+    conn.commit()
+    conn.close()
+    with mock.patch.object(config, "DB_PATH", path), mock.patch.object(db, "write_count", lambda: 0):
+        blacklist._STATE["version"] = None
+        blacklist._CLAUSE_CACHE.clear()
+        raw = blacklist._state()
+    state = {
+        "keywords": raw["keywords"], "norm": raw["norm"],
+        "paths": raw["paths"], "enabled": raw["enabled"],
+    }
+    return path, state, td
+
+
+def _norm(v):
+    return json.loads(json.dumps(v, ensure_ascii=False, default=str))
+
+
+@unittest.skipUnless(PYD.exists(), "magic_service.pyd 未编译")
+class MagicServiceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rust = _load_rust()
+        from app import api as api_mod
+        cls.api_mod = api_mod
+        cls.api = api_mod.Api.__new__(api_mod.Api)
+
+    def setUp(self):
+        self.db_path, self.state, self.td = _build_db()
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_01_exports_all(self):
+        for name in REQUIRED:
+            self.assertTrue(hasattr(self.rust, name), f"缺少函数: {name}")
+
+    def test_02_get_versions_align(self):
+        from app import config
+        for fid in [1, 6, 999]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                py = self.api.get_versions(fid)
+            self.assertEqual(_norm(py), _norm(self.rust.get_versions(self.db_path, fid)))
+
+    def test_03_get_stats_align(self):
+        from app import config
+        with mock.patch.object(config, "DB_PATH", self.db_path):
+            py = self.api.get_stats()
+        self.assertEqual(_norm(py), _norm(self.rust.get_stats(self.db_path, self.state)))
+
+    def test_04_get_history_align(self):
+        from app import config, blacklist
+        for limit in [100, 2]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                blacklist._CLAUSE_CACHE.clear()
+                py = self.api.get_history(limit)
+            self.assertEqual(_norm(py), _norm(self.rust.get_history(self.db_path, limit, "cn", self.state)))
+
+    def test_05_get_watch_stats_align(self):
+        from app import config, blacklist
+        for days in [30, 7, 0]:
+            with mock.patch.object(config, "DB_PATH", self.db_path), \
+                 mock.patch.object(self.api_mod, "datetime", FrozenDateTime):
+                blacklist._CLAUSE_CACHE.clear()
+                py = self.api.get_watch_stats(days)
+            self.assertEqual(_norm(py), _norm(self.rust.get_watch_stats(self.db_path, days, "cn", self.state, FROZEN_NOW)))
+
+    def test_06_get_watch_calendar_align(self):
+        from app import config, blacklist
+        for month in ["2026-11", "bad"]:
+            with mock.patch.object(config, "DB_PATH", self.db_path), \
+                 mock.patch.object(self.api_mod, "datetime", FrozenDateTime):
+                blacklist._CLAUSE_CACHE.clear()
+                py = self.api.get_watch_calendar(month)
+            self.assertEqual(_norm(py), _norm(self.rust.get_watch_calendar(self.db_path, month, "cn", self.state, FROZEN_NOW)))
+
+
+class MagicServiceSwitchTests(unittest.TestCase):
+    """切换层：默认纯 Python、启用 Rust patch。"""
+
+    def test_07_default_no_patch(self):
+        for k in list(os.environ):
+            if k.startswith("MAGIC_RS_"):
+                os.environ.pop(k, None)
+        spec = importlib.util.spec_from_file_location("api_service_rs_default", ROOT / "app" / "api_service_rs.py")
+        # 直接检查：模块导入时 _rust 为 None
+        from app import api_service_rs
+        self.assertIsNone(api_service_rs._rust)
+
+    def test_08_enabled_patches_api(self):
+        if not PYD.exists():
+            self.skipTest("magic_service.pyd 未编译")
+        os.environ["MAGIC_RS_SERVICE"] = "1"
+        try:
+            # 重新导入代理模块让 _rust 生效
+            import app.api_service_rs as mod
+            importlib.reload(mod)
+            self.assertIsNotNone(mod._rust)
+            # 用假 Api 类验证 patch 替换了 5 个方法
+            class FakeApi:
+                def get_stats(self):
+                    return "python"
+
+            orig = FakeApi.get_stats
+            mod._PATCHED = False
+            mod.patch(FakeApi)
+            self.assertIsNot(FakeApi.get_stats, orig)
+        finally:
+            os.environ.pop("MAGIC_RS_SERVICE", None)
+            importlib.reload(mod)

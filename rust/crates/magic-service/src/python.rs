@@ -1,0 +1,88 @@
+//! PyO3 绑定：暴露 magic-service 只读方法给 Python。仅在 --features python 时编译。
+//! blacklist state 由调用方（代理层）注入 dict，按 (DB_PATH, write_count) 缓存失效；
+//! now 日期由调用方注入冻结值，保证与 Python 统计同一时间边界。
+use pyo3::prelude::*;
+use pythonize::{depythonize, pythonize};
+use serde_json::Value;
+
+use magic_blacklist::State as BlacklistState;
+
+fn text<'a>(v: Option<&'a str>) -> &'a str {
+    v.unwrap_or("")
+}
+
+fn to_py<T: serde::Serialize>(py: Python<'_>, value: &T) -> PyResult<PyObject> {
+    pythonize(py, value)
+        .map(|b| b.unbind())
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+}
+
+fn as_value(v: &Bound<'_, PyAny>) -> PyResult<Value> {
+    depythonize(v).map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+}
+
+fn state_from(v: &Bound<'_, PyAny>) -> PyResult<BlacklistState> {
+    let value = as_value(v)?;
+    serde_json::from_value(value)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction(name = "get_versions")]
+#[pyo3(signature = (db_path, file_id))]
+fn get_versions_py(py: Python<'_>, db_path: Option<&str>, file_id: i64) -> PyResult<PyObject> {
+    to_py(py, &crate::get_versions(text(db_path), file_id))
+}
+
+#[pyfunction(name = "get_stats")]
+#[pyo3(signature = (db_path, state))]
+fn get_stats_py(py: Python<'_>, db_path: Option<&str>, state: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+    to_py(py, &crate::get_stats(text(db_path), &state_from(state)?))
+}
+
+#[pyfunction(name = "get_history")]
+#[pyo3(signature = (db_path, limit, pref, state))]
+fn get_history_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    limit: i64,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_history(text(db_path), limit, text(pref), &state_from(state)?))
+}
+
+#[pyfunction(name = "get_watch_stats")]
+#[pyo3(signature = (db_path, days, pref, state, now))]
+fn get_watch_stats_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    days: i64,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+    now: Option<&str>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_watch_stats(text(db_path), days, text(pref), &state_from(state)?, text(now)))
+}
+
+#[pyfunction(name = "get_watch_calendar")]
+#[pyo3(signature = (db_path, month, pref, state, now))]
+fn get_watch_calendar_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    month: Option<&str>,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+    now: Option<&str>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_watch_calendar(text(db_path), text(month), text(pref), &state_from(state)?, text(now)))
+}
+
+#[pymodule]
+fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(get_versions_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_stats_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_history_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_watch_stats_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_watch_calendar_py, m)?)?;
+    Ok(())
+}

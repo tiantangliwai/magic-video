@@ -1,0 +1,218 @@
+"""magic-service 跨语言对拍：Rust CLI vs Python app.api 只读方法。
+
+5 个方法（get_versions / get_stats / get_history / get_watch_stats /
+get_watch_calendar）都是纯 DB 读 + 聚合，不依赖 Api 实例状态。
+用单个隔离库 + db_guard 守卫；blacklist state 与 now 日期显式注入两通道，
+保证 parity 冻结在同一份快照上。绝不碰真实库、不联网。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest.mock as mock
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from tests import db_guard  # noqa: E402
+
+db_guard.install()
+
+from app import api as api_mod  # noqa: E402
+from app import blacklist, config, db  # noqa: E402
+
+CLI = ROOT / "rust" / "target" / "debug" / "service_parity_cli.exe"
+if not CLI.exists():
+    raise SystemExit(f"CLI 不存在，先编译：{CLI}")
+
+# 冻结的"当前时间"：两通道共用，保证日期边界一致。
+FROZEN_NOW = "2026-11-30 14:35:10"
+FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
+
+mismatch = []
+count = 0
+
+
+def check(label, py, rust):
+    global count
+    count += 1
+    try:
+        py_n = json.loads(json.dumps(py, ensure_ascii=False, default=str))
+        rs_n = json.loads(json.dumps(rust, ensure_ascii=False, default=str))
+    except Exception:
+        py_n, rs_n = py, rust
+    if py_n != rs_n:
+        mismatch.append((label, py_n, rs_n))
+
+
+def run_cli(payload):
+    proc = subprocess.run(
+        [str(CLI)], input=json.dumps(payload, ensure_ascii=False) + "\n",
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    lines = [l for l in proc.stdout.splitlines() if l.strip()]
+    if not lines:
+        raise RuntimeError(f"CLI 无输出: {proc.stderr}")
+    return json.loads(lines[0])
+
+
+# ---------- 构造隔离库 ----------
+td = tempfile.TemporaryDirectory(prefix="magic-service-parity-")
+DB = str(Path(td.name) / "test.db")
+
+conn = sqlite3.connect(DB)
+conn.executescript(db.SCHEMA)
+# settings：标题语言偏好 + 黑名单（含一个短英文词边界样本）
+for key, val in [
+    ("title_lang_pref", "cn"),
+    ("blacklist_enabled", "1"),
+    ("video_blacklist", "里番, ipx"),
+    ("video_blacklist_paths", "/tmp/banned"),
+]:
+    conn.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,?,?)", (key, val, FROZEN_NOW))
+# media_files
+media = [
+    (1, "a.mkv", "葬送的芙莉莲", "葬送的芙莉莲", "", 1, 12, 1000, "", ""),
+    (2, "b.mkv", "Fullmetal Alchemist", "钢之炼金术师", "", 1, 12, 900, "", ""),
+    (3, "c.mkv", "BDrip X264", "BDrip X264", "", 2, 5, 800, "", ""),
+    (4, "d.mkv", "里番 test", "里番 test", "", 1, 3, 700, "", ""),
+    (5, "e.mkv", "no title cn", "", "", 1, 1, 600, "", ""),
+    (6, "f.mkv", "版本A", "版本A", "", 1, 7, 500, "", ""),
+    (7, "g.mkv", "版本B", "版本B", "", 1, 7, 400, "", ""),
+]
+for r in media:
+    conn.execute(
+        "INSERT INTO media_files(id,filename,title_guess,title_cn,custom_title,season_no,episode_no,size,deleted_at,path) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], f"/media/{r[1]}"),
+    )
+# watch_progress
+for fid, pos, comp, pct in [(1, 300000, 0, 20), (2, 900000, 1, 100), (3, 100000, 0, 10), (6, 0, 0, 0)]:
+    conn.execute(
+        "INSERT INTO watch_progress(file_id,position_ms,completed,percent,last_played_at) VALUES (?,?,?,?,?)",
+        (fid, pos, comp, pct, FROZEN_NOW),
+    )
+# watch_sessions（含精确时长与旧会话估算样本）
+sessions = [
+    (1, 1, "2026-11-30 10:00:00", 300000, 0, 300000, 300000),
+    (2, 2, "2026-11-29 09:00:00", 600000, 0, 600000, 600000),
+    (3, 3, "2026-11-28 08:00:00", 0, 0, 180000, 180000),   # watched_ms=0，区间估算 180s
+    (4, 4, "2026-11-27 07:00:00", 120000, 0, 120000, 600000),  # 黑名单标题，应被滤
+    (5, 5, "2026-11-26 06:00:00", 0, 0, 30000, 30000),     # 区间<60s，估 0
+    (6, 1, "2026-11-25 05:00:00", 5000, 0, 5000, 5000),    # 同作品更旧会话，get_history 应去重掉
+    (7, 6, "2026-11-24 04:00:00", 45000, 45000, 90000, 90000),  # 拖动异常样本
+]
+for sid, fid, started, watched, frm, to, mx in sessions:
+    conn.execute(
+        "INSERT INTO watch_sessions(id,file_id,started_at,watched_ms,from_ms,to_ms,max_ms) VALUES (?,?,?,?,?,?,?)",
+        (sid, fid, started, watched, frm, to, mx),
+    )
+# watched_list
+for tid, title in [(1, "葬送的芙莉莲"), (2, "钢之炼金术师")]:
+    conn.execute(
+        "INSERT INTO watched_list(id,title,title_cn,season_no,episode_from,episode_to,source,status,imported_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (tid, title, title, 1, 1, 12, "manual", "watched", FROZEN_NOW),
+    )
+conn.commit()
+conn.close()
+
+# 让 Python 侧读到隔离库；清 blacklist 缓存强制重算 state。
+with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(db, "write_count", lambda: 0):
+    blacklist._STATE["version"] = None
+    blacklist._CLAUSE_CACHE.clear()
+    state_raw = blacklist._state()
+state = {
+    "keywords": state_raw["keywords"],
+    "norm": state_raw["norm"],
+    "paths": state_raw["paths"],
+    "enabled": state_raw["enabled"],
+}
+
+api = api_mod.Api.__new__(api_mod.Api)  # 绕过 __init__，这些纯读方法不用实例状态
+
+COMMON = {"db_path": DB, "state": state, "pref": "cn", "now": FROZEN_NOW}
+
+# ---------- 对拍 ----------
+
+# get_versions
+for fid in [1, 6, 999]:
+    with mock.patch.object(config, "DB_PATH", DB):
+        py = api.get_versions(fid)
+    rs = run_cli({**COMMON, "op": "get_versions", "file_id": fid})
+    check(f"get_versions({fid})", py, rs)
+
+# get_stats
+with mock.patch.object(config, "DB_PATH", DB):
+    py = api.get_stats()
+rs = run_cli({**COMMON, "op": "get_stats"})
+check("get_stats()", py, rs)
+
+# get_history（limit）
+for limit in [100, 2, 1000]:
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        py = api.get_history(limit)
+    rs = run_cli({**COMMON, "op": "get_history", "limit": limit})
+    check(f"get_history({limit})", py, rs)
+
+# get_watch_stats（冻结 datetime）
+class FrozenDateTime(dt.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return FROZEN_DT
+
+for days in [30, 7, 365, 0]:
+    with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(api_mod, "datetime", FrozenDateTime):
+        blacklist._CLAUSE_CACHE.clear()
+        py = api.get_watch_stats(days)
+    rs = run_cli({**COMMON, "op": "get_watch_stats", "days": days})
+    check(f"get_watch_stats({days})", py, rs)
+
+# get_watch_calendar
+for month in ["2026-11", "2026-10", "bad", ""]:
+    with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(api_mod, "datetime", FrozenDateTime):
+        blacklist._CLAUSE_CACHE.clear()
+        py = api.get_watch_calendar(month)
+    rs = run_cli({**COMMON, "op": "get_watch_calendar", "month": month})
+    check(f"get_watch_calendar({month!r})", py, rs)
+
+# title_lang_pref=orig 分支：直接改隔离库的设置，Python 侧 _display_title_expr 会读到 orig，
+# CLI 侧注入 pref=orig，两边走同一分支。
+conn2 = sqlite3.connect(DB)
+conn2.execute("UPDATE settings SET value='orig' WHERE key='title_lang_pref'")
+conn2.commit()
+conn2.close()
+for op, extra, label in [
+    ("get_history", {"limit": 100}, "get_history(orig)"),
+    ("get_watch_stats", {"days": 30}, "get_watch_stats(orig)"),
+    ("get_watch_calendar", {"month": "2026-11"}, "get_watch_calendar(orig)"),
+]:
+    with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(api_mod, "datetime", FrozenDateTime):
+        blacklist._CLAUSE_CACHE.clear()
+        if op == "get_history":
+            py = api.get_history(extra["limit"])
+        elif op == "get_watch_stats":
+            py = api.get_watch_stats(extra["days"])
+        else:
+            py = api.get_watch_calendar(extra["month"])
+    rs = run_cli({**COMMON, "op": op, "pref": "orig", **extra})
+    check(label, py, rs)
+
+td.cleanup()
+
+print(f"magic-service parity 用例总数: {count}")
+print(f"不一致数: {len(mismatch)}")
+for label, py, rs in mismatch[:20]:
+    print("---")
+    print("CASE:", label)
+    print("PY :", json.dumps(py, ensure_ascii=False, default=str)[:1200])
+    print("RS :", json.dumps(rs, ensure_ascii=False, default=str)[:1200])
+if mismatch:
+    sys.exit(1)
+print("ALL_OK")

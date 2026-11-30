@@ -43,7 +43,8 @@ IMPACT: dict[str, tuple[str, ...]] = {
                    "tests.test_watched_folders", "tests.test_watched_season",
                    "tests.test_manual_cover", "tests.test_everything_open",
                    "tests.test_blacklist", "tests.test_watchlist_top",
-                   "tests.test_poster_watched", "tests.test_auto_sync"),
+                   "tests.test_poster_watched", "tests.test_auto_sync",
+                   "tests.test_api", "tests.test_magic_service"),
     "app/db.py": ("tests.test_api", "tests.test_manual_cleanup", "tests.test_watcher",
                   "tests.test_continue_dismiss", "tests.test_blacklist",
                   "tests.test_magic_db"),
@@ -61,6 +62,7 @@ IMPACT: dict[str, tuple[str, ...]] = {
     "app/watchlist_rs.py": ("tests.test_magic_watchlist", "tests.test_watchlist"),
     "app/listimport_rs.py": ("tests.test_magic_io", "tests.test_listimport"),
     "app/backup_rs.py": ("tests.test_magic_io", "tests.test_backup"),
+    "app/api_service_rs.py": ("tests.test_magic_service", "tests.test_api"),
     "app/importer.py": ("tests.test_importer", "tests.test_importer_realworld",
                         "tests.test_watched_cleanup", "tests.test_watched_list",
                         "tests.test_sync_dedupe", "tests.test_auto_sync"),
@@ -170,6 +172,7 @@ def modules_for(path: str) -> set[str]:
         "crates/magic-blacklist/": ("tests.test_magic_blacklist",),
         "crates/magic-watchlist/": ("tests.test_magic_watchlist",),
         "crates/magic-io/": ("tests.test_magic_io",),
+        "crates/magic-service/": ("tests.test_magic_service",),
     }
     if path.startswith("rust/"):
         for prefix, mods in rust_crate_tests.items():

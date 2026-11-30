@@ -1,0 +1,81 @@
+"""Rust 迁移阶段 6：Api 中 5 个只读方法的可回滚代理（magic-service）。
+
+不修改 api.py 的方法体；通过 ``patch(Api)`` 在运行时把下列方法替换为 Rust 版：
+- get_versions / get_stats / get_history / get_watch_stats / get_watch_calendar
+
+默认（未设 MAGIC_RS_SERVICE）调用 ``patch`` 是个 no-op，生产零影响。
+设置 MAGIC_RS_SERVICE=1 且 magic_service.pyd 存在时才替换；.pyd 缺失自动降级。
+blacklist state 由 Python 侧按 (DB_PATH, write_count) 缓存注入（复用 blacklist._state），
+now 日期用真实 datetime.now()——代理与 Python 版同进程，边界天然一致。
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime
+
+from . import blacklist, config, db
+
+_rust = None
+_PATCHED = False
+
+if os.environ.get("MAGIC_RS_SERVICE") == "1":
+    try:
+        from . import magic_service as _candidate
+
+        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "get_watch_stats"):
+            _rust = _candidate
+    except (ImportError, OSError):
+        _rust = None
+
+
+def _state() -> dict:
+    """blacklist._state() 的 dict → Rust State 需要的 4 字段。"""
+    s = blacklist._state()
+    return {
+        "keywords": s["keywords"],
+        "norm": s["norm"],
+        "paths": s["paths"],
+        "enabled": s["enabled"],
+    }
+
+
+def _path() -> str:
+    return str(config.DB_PATH)
+
+
+def patch(api_cls) -> None:
+    """把 api_cls 的 5 个只读方法替换为 Rust 版（幂等，默认 no-op）。"""
+    global _PATCHED
+    if _rust is None or _PATCHED:
+        return
+    _PATCHED = True
+
+    def get_versions(self, file_id):
+        return dict(_rust.get_versions(_path(), int(file_id)))
+
+    def get_stats(self):
+        return dict(_rust.get_stats(_path(), _state()))
+
+    def get_history(self, limit=100):
+        return list(_rust.get_history(_path(), int(limit), str(db.get_setting("title_lang_pref", "cn") or "cn"), _state()))
+
+    def get_watch_stats(self, days=30):
+        return dict(_rust.get_watch_stats(
+            _path(), int(days), str(db.get_setting("title_lang_pref", "cn") or "cn"),
+            _state(), datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        ))
+
+    def get_watch_calendar(self, month=""):
+        return dict(_rust.get_watch_calendar(
+            _path(), str(month or ""), str(db.get_setting("title_lang_pref", "cn") or "cn"),
+            _state(), datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        ))
+
+    for name, fn in [
+        ("get_versions", get_versions),
+        ("get_stats", get_stats),
+        ("get_history", get_history),
+        ("get_watch_stats", get_watch_stats),
+        ("get_watch_calendar", get_watch_calendar),
+    ]:
+        setattr(api_cls, name, fn)

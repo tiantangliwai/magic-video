@@ -3504,3 +3504,12 @@ class Api:
 
     def obsidian_open_folder(self) -> dict:
         return obsidian.open_notes_folder()
+
+
+# Rust 迁移阶段 6：可回滚代理钩子。默认（未设 MAGIC_RS_SERVICE）patch 是 no-op，
+# 生产零影响；MAGIC_RS_SERVICE=1 且 magic_service.pyd 存在时，把 5 个只读方法
+# （get_versions/get_stats/get_history/get_watch_stats/get_watch_calendar）替换为 Rust 版。
+# 方法体本身不动，删除环境变量即秒级回滚。
+from . import api_service_rs as _api_service_rs  # noqa: E402
+
+_api_service_rs.patch(Api)

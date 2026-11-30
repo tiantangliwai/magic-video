@@ -1,0 +1,61 @@
+//! magic-service 对拍 CLI：stdin 每行一条 JSON，stdout 每行一条 JSON。
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+
+use magic_blacklist::State as BlacklistState;
+
+fn arg_str(v: &Value, key: &str) -> String {
+    v.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+fn arg_i64(v: &Value, key: &str, default: i64) -> i64 {
+    v.get(key).and_then(Value::as_i64).unwrap_or(default)
+}
+
+fn state_from(v: &Value) -> BlacklistState {
+    match v.get("state") {
+        Some(s) => serde_json::from_value(s.clone()).unwrap_or_default(),
+        None => BlacklistState::default(),
+    }
+}
+
+fn run_op(v: &Value) -> Value {
+    let op = arg_str(v, "op");
+    let db = arg_str(v, "db_path");
+    let pref = arg_str(v, "pref");
+    let now = arg_str(v, "now");
+    let state = state_from(v);
+    match op.as_str() {
+        "get_versions" => magic_service::get_versions(&db, arg_i64(v, "file_id", 0)),
+        "get_stats" => magic_service::get_stats(&db, &state),
+        "get_history" => magic_service::get_history(&db, arg_i64(v, "limit", 100), &pref, &state),
+        "get_watch_stats" => {
+            magic_service::get_watch_stats(&db, arg_i64(v, "days", 30), &pref, &state, &now)
+        }
+        "get_watch_calendar" => {
+            magic_service::get_watch_calendar(&db, &arg_str(v, "month"), &pref, &state, &now)
+        }
+        other => json!({"error": format!("unknown op: {}", other)}),
+    }
+}
+
+fn main() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let result = match serde_json::from_str::<Value>(&line) {
+            Ok(v) => run_op(&v),
+            Err(e) => json!({"error": format!("invalid json: {}", e)}),
+        };
+        let _ = writeln!(out, "{}", serde_json::to_string(&result).unwrap());
+        let _ = out.flush();
+    }
+}

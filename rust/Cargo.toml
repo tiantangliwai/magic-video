@@ -10,6 +10,7 @@ members = [
     "crates/magic-blacklist",
     "crates/magic-watchlist",
     "crates/magic-io",
+    "crates/magic-service",
 ]
 
 [workspace.package]

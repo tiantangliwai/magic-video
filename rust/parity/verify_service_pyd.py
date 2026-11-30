@@ -1,0 +1,146 @@
+"""magic-service .pyd 验证：app.magic_service 扩展 vs Python app.api 只读方法。
+
+重建与 run_service_parity 相同的隔离库 + 冻结 now + 注入 state，
+直接调 .pyd 的 5 个函数逐条比对，验证 PyO3 绑定层无损。
+全程 db_guard 守卫，不碰真实库、不联网。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest.mock as mock
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from tests import db_guard  # noqa: E402
+
+db_guard.install()
+
+from app import api as api_mod  # noqa: E402
+from app import blacklist, config, db, magic_service as rs  # noqa: E402
+
+PYD = ROOT / "app" / "magic_service.pyd"
+if not PYD.exists():
+    raise SystemExit(f".pyd 不存在，先编译：{PYD}")
+
+FROZEN_NOW = "2026-11-30 14:35:10"
+FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
+
+mismatch = []
+count = 0
+
+
+def check(label, py, rust):
+    global count
+    count += 1
+    try:
+        py_n = json.loads(json.dumps(py, ensure_ascii=False, default=str))
+        rs_n = json.loads(json.dumps(rust, ensure_ascii=False, default=str))
+    except Exception:
+        py_n, rs_n = py, rust
+    if py_n != rs_n:
+        mismatch.append((label, py_n, rs_n))
+
+
+td = tempfile.TemporaryDirectory(prefix="magic-service-pyd-")
+DB = str(Path(td.name) / "test.db")
+conn = sqlite3.connect(DB)
+conn.executescript(db.SCHEMA)
+for key, val in [
+    ("title_lang_pref", "cn"), ("blacklist_enabled", "1"),
+    ("video_blacklist", "里番, ipx"), ("video_blacklist_paths", "/tmp/banned"),
+]:
+    conn.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,?,?)", (key, val, FROZEN_NOW))
+media = [
+    (1, "a.mkv", "葬送的芙莉莲", "葬送的芙莉莲", 1, 12, 1000),
+    (2, "b.mkv", "Fullmetal Alchemist", "钢之炼金术师", 1, 12, 900),
+    (3, "c.mkv", "BDrip X264", "BDrip X264", 2, 5, 800),
+    (4, "d.mkv", "里番 test", "里番 test", 1, 3, 700),
+    (5, "e.mkv", "no title cn", "", 1, 1, 600),
+    (6, "f.mkv", "版本A", "版本A", 1, 7, 500),
+    (7, "g.mkv", "版本B", "版本B", 1, 7, 400),
+]
+for mid, fn, guess, cn, season, ep, size in media:
+    conn.execute(
+        "INSERT INTO media_files(id,filename,title_guess,title_cn,season_no,episode_no,size,path) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (mid, fn, guess, cn, season, ep, size, f"/media/{fn}"),
+    )
+for fid, pos, comp, pct in [(1, 300000, 0, 20), (2, 900000, 1, 100), (3, 100000, 0, 10), (6, 0, 0, 0)]:
+    conn.execute(
+        "INSERT INTO watch_progress(file_id,position_ms,completed,percent,last_played_at) VALUES (?,?,?,?,?)",
+        (fid, pos, comp, pct, FROZEN_NOW),
+    )
+sessions = [
+    (1, 1, "2026-11-30 10:00:00", 300000, 0, 300000, 300000),
+    (2, 2, "2026-11-29 09:00:00", 600000, 0, 600000, 600000),
+    (3, 3, "2026-11-28 08:00:00", 0, 0, 180000, 180000),
+    (4, 4, "2026-11-27 07:00:00", 120000, 0, 120000, 600000),
+    (5, 5, "2026-11-26 06:00:00", 0, 0, 30000, 30000),
+    (6, 1, "2026-11-25 05:00:00", 5000, 0, 5000, 5000),
+    (7, 6, "2026-11-24 04:00:00", 45000, 45000, 90000, 90000),
+]
+for sid, fid, started, watched, frm, to, mx in sessions:
+    conn.execute(
+        "INSERT INTO watch_sessions(id,file_id,started_at,watched_ms,from_ms,to_ms,max_ms) VALUES (?,?,?,?,?,?,?)",
+        (sid, fid, started, watched, frm, to, mx),
+    )
+for tid, title in [(1, "葬送的芙莉莲"), (2, "钢之炼金术师")]:
+    conn.execute(
+        "INSERT INTO watched_list(id,title,title_cn,season_no,episode_from,episode_to,source,status,imported_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (tid, title, title, 1, 1, 12, "manual", "watched", FROZEN_NOW),
+    )
+conn.commit()
+conn.close()
+
+with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(db, "write_count", lambda: 0):
+    blacklist._STATE["version"] = None
+    blacklist._CLAUSE_CACHE.clear()
+    raw = blacklist._state()
+state = {
+    "keywords": raw["keywords"], "norm": raw["norm"],
+    "paths": raw["paths"], "enabled": raw["enabled"],
+}
+
+api = api_mod.Api.__new__(api_mod.Api)
+
+
+class FrozenDateTime(dt.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return FROZEN_DT
+
+
+with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(api_mod, "datetime", FrozenDateTime):
+    for fid in [1, 6, 999]:
+        check(f"get_versions({fid})", api.get_versions(fid), rs.get_versions(DB, fid))
+    check("get_stats()", api.get_stats(), rs.get_stats(DB, state))
+    for limit in [100, 2]:
+        blacklist._CLAUSE_CACHE.clear()
+        check(f"get_history({limit})", api.get_history(limit), rs.get_history(DB, limit, "cn", state))
+    for days in [30, 7, 0]:
+        blacklist._CLAUSE_CACHE.clear()
+        check(f"get_watch_stats({days})", api.get_watch_stats(days), rs.get_watch_stats(DB, days, "cn", state, FROZEN_NOW))
+    for month in ["2026-11", "bad"]:
+        blacklist._CLAUSE_CACHE.clear()
+        check(f"get_watch_calendar({month!r})", api.get_watch_calendar(month),
+              rs.get_watch_calendar(DB, month, "cn", state, FROZEN_NOW))
+
+td.cleanup()
+
+print(f"magic-service .pyd 验证用例总数: {count}")
+print(f"不一致数: {len(mismatch)}")
+for label, py, rs_val in mismatch[:20]:
+    print("---")
+    print("CASE:", label)
+    print("PY :", json.dumps(py, ensure_ascii=False, default=str)[:1000])
+    print("RS :", json.dumps(rs_val, ensure_ascii=False, default=str)[:1000])
+if mismatch:
+    sys.exit(1)
+print("ALL_OK")
