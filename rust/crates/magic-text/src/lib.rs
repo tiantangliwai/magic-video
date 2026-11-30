@@ -9,6 +9,9 @@
 //! - `max(runs, key=len)` 并列时 Python 取**首个**，需手写。
 //! - `sorted` 是稳定排序，用 `sort_by_key` 而非 `sort_unstable_by_key`。
 
+#[cfg(feature = "python")]
+mod python;
+
 use fancy_regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

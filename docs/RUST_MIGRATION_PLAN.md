@@ -71,7 +71,7 @@ rust/
 | 阶段 | 内容 | 成本 | 退出条件（parity 门禁） |
 |---|---|---:|---|
 | **0 工具链** | 注入 PATH/CARGO_HOME/LIB/INCLUDE；建 workspace 骨架 | 0.5 天 | `cargo test` 跑通；Win32 链接验证通过（**已完成 2026-11-29**） |
-| **1 magic-text** | `textmatch.py` 11 函数 + 2 阈值 → Rust + PyO3 | 1–2 周 | 60+ 条 textmatch 断言逐条一致 |
+| **1 magic-text** | `textmatch.py` 11 函数 + 2 阈值 → Rust + PyO3 | 1–2 周 | 1423 条 CLI 对拍 + 1423 条 .pyd 对拍全一致，cargo test 8/8；**已完成 2026-11-30**（含 PyO3 切换链路，默认仍 Python，见 §5） |
 | **2 magic-core** | `config` + `scanner::parse_filename` + `importer` 解析层 | 2–3 周 | `test_scanner` / `test_importer` 解析断言一致 |
 | **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | `test_library_tree` 全绿 |
 | **4 magic-db** | `rusqlite` 复刻 10 表 + WAL/事务/指纹缓存 | 3–4 周 | 写路径 parity + 双进程并发用例一致 |
@@ -103,15 +103,48 @@ rust/
 | 1290 个测试需移植，工作量大 | 纯逻辑测试先用 parity JSON 对拍，不必逐个改写成 Rust 测试 |
 | 打包链（WiX + PyInstaller）需重做 | 阶段 7 单独处理，期间不破坏现有可交付包 |
 
-**回滚**：每阶段完成后在 `rust/` 保留新旧双实现，Python 侧通过环境变量 `MV_USE_RUST=1` 开关切换；任一 parity 失败即关开关回退 Python 实现，不影响用户。
+**回滚**：每阶段完成后在 `rust/` 保留新旧双实现，Python 侧通过环境变量开关切换（阶段 1 用 `MAGIC_RS_TEXTMATCH=1`，见 §8）；任一 parity 失败即关开关回退 Python 实现，不影响用户。
 
 ---
 
-## 6. 本次会话交付（2026-11-29）
+## 6. 交付进度
 
-- ✅ 阶段 0：工具链检查 + 环境变量修正 + 真实编译验证通过
-- 🔄 阶段 1：`magic-text` crate 骨架 + parity 测试（进行中）
+- ✅ 阶段 0（2026-11-29）：工具链检查 + 环境变量修正 + 真实编译验证通过
+- ✅ 阶段 1（2026-11-30）：`magic-text` 完整重写 + PyO3 切换链路 + 双重 1423 条 parity 对拍全绿
 - ⏳ 阶段 2–7：后续会话按排期推进
+
+---
+
+## 8. 阶段 1 切换机制与运维（2026-11-30）
+
+**当前默认状态：纯 Python**（`app/textmatch.py` 原样保留，生产默认走它）。Rust 实现已就绪但**默认未启用**——先让切换链路经过验证，稳定性确认后再决定是否改默认。
+
+**构建 .pyd**（Rust 工具链已在 `D:\tool\SDK\cargo\bin`，需注入 MSVC 环境）：
+```bash
+cd rust && PYO3_PYTHON="D:/project/magic video/.venv/Scripts/python.exe" \
+  cargo build --release --features python -p magic-text --lib
+cp rust/target/release/magic_text.dll app/magic_text.pyd
+```
+`.pyd` 被 `*.py[cod]` 规则 gitignore（平台相关二进制，不入库）；换机器/换 Python 版本需重新编译。
+
+**启用/回滚**：
+```bash
+# 启用 Rust（.pyd 存在时）
+set MAGIC_RS_TEXTMATCH=1
+# 回滚：删除该环境变量即可，无需改代码/重编译
+```
+
+**切换实现**：`app/__init__.py` 在包初始化时根据环境变量把 `app.textmatch` 绑定到 `app/textmatch_rs.py` 代理；代理内部再选 `.pyd` 或回退纯 Python。调用方（`api.py`/`covers.py`/`listimport.py`/`watchlist.py`）**零改动**。`.pyd` 缺失/加载失败时代理静默降级，不崩溃。
+
+**验证命令**（均不碰真实库）：
+```bash
+python rust/parity/run_parity.py          # Rust CLI vs Python，1423 条
+MAGIC_RS_TEXTMATCH=1 python rust/parity/verify_pyd.py   # .pyd vs Python，1423 条
+python -m unittest tests.test_textmatch_rs -v          # 切换层 4 用例
+python run_changed_tests.py               # 项目增量门禁，20/20
+```
+
+**已修复的 parity 漏洞**：Python 版 `normalize(None)` 返回空串，PyO3 初版 `&str` 抛 `TypeError`；已改为 `Option<&str>` 对齐，对拍覆盖 500+ 随机脏输入含 `None`。
 
 ---
 
