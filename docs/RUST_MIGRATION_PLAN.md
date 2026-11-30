@@ -74,7 +74,7 @@ rust/
 | **1 magic-text** | `textmatch.py` 11 函数 + 2 阈值 → Rust + PyO3 | 1–2 周 | 1423 条 CLI 对拍 + 1423 条 .pyd 对拍全一致，cargo test 8/8；**已完成 2026-11-30**（含 PyO3 切换链路，默认仍 Python，见 §5） |
 | **2 magic-core** | `scanner::parse_filename` + `importer` 解析层（12 纯函数） | 2–3 周 | 双重 960 条 parity 全一致（CLI + PyO3），6 单测全绿；**已完成 2026-11-30**（PyO3 就绪，默认未接生产，见 §9） |
 | **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | 双重 51 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（PyO3 可回滚切换，默认 Python，见 §10） |
-| **4 magic-db** | `rusqlite` 复刻 10 表 + WAL/事务/指纹缓存 | 3–4 周 | 写路径 parity + 双进程并发用例一致 |
+| **4 magic-db** | `rusqlite` 复刻 SQLite 底座 + 11 表 + WAL/迁移/设置 | 3–4 周 | 双重 27 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（底座可回滚切换，默认 Python，见 §11；指纹缓存/跨进程事务留后续阶段） |
 | **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 真机手测 `MANUAL_CHECKLIST`，逐项对齐 |
 | **6 magic-bridge** | Tauri commands / HTTP 桥接暴露 129 方法 | 1–2 周 | 前端 136 处 `call()` 逐方法连通 |
 | **7 magic-app** | 主程序/守护/远程服务分发 + 打包链重做 | 2–3 周 | 安装包真机七步验收 |
@@ -113,7 +113,8 @@ rust/
 - ✅ 阶段 1（2026-11-30）：`magic-text` 完整重写 + PyO3 切换链路 + 双重 1423 条 parity 对拍全绿
 - ✅ 阶段 2（2026-11-30）：`magic-core` 12 个纯函数重写 + PyO3 扩展 + 双重 960 条 parity 对拍全绿
 - ✅ 阶段 3（2026-11-30）：`magic-tree` 剧集树/目录树重写 + PyO3 扩展 + 双重 51 条 parity 对拍全绿
-- ⏳ 阶段 4–7：后续会话按排期推进
+- ✅ 阶段 4（2026-11-30）：`magic-db` SQLite 底座重写 + PyO3 扩展 + 双重 27 条 parity 对拍全绿
+- ⏳ 阶段 5–7：后续会话按排期推进
 
 ---
 
@@ -238,4 +239,49 @@ python rust/parity/run_tree_parity.py          # Rust CLI vs Python，51 条
 python rust/parity/verify_tree_pyd.py          # .pyd vs Python，51 条
 python -m unittest tests.test_magic_tree -v    # 切换层 + 扩展，6 用例
 python run_changed_tests.py                    # 项目增量门禁
+```
+
+---
+
+## 11. 阶段 4 magic-db 交付与接入说明（2026-11-30）
+
+**已实现**：`rust/crates/magic-db/` 复刻 `app/db.py` 的存储底座：
+
+- 连接：按库路径记忆 WAL 状态，`busy_timeout=10000` 先于 `journal_mode`，每次连接设 `foreign_keys=ON` / `synchronous=NORMAL`；
+- 重试：只对 `locked/busy/readonly` 做 5 次短退避，其它错误原样抛出；
+- 建表：`SCHEMA` 11 张表逐字对齐，`_migrate` 只 `ALTER TABLE ADD COLUMN`，默认设置在 `BEGIN IMMEDIATE` 内 `INSERT OR IGNORE`；
+- 原语：`rows` / `row` / `scalar` / `execute` / `executemany` / `write_count` / `get_setting` / `get_int` / `set_setting` / `all_settings` / `checkpoint` / `is_busy` / `now`；
+- `all_settings` 保留 `config.DEFAULTS` 的原始 int/str 类型，settings 表的字符串值覆盖；`execute` 复刻 `lastrowid or rowcount`。
+
+**隔离铁律**：`rust/parity/run_db_parity.py` 先 `db_guard.install()`，再把 `config.DB_PATH` 切到临时目录；Rust CLI 只接收显式传入的临时库路径；两份 parity 都在结束时校验真实库 `st_mtime_ns` 未变。27 条样本覆盖建表、PRAGMA 列信息、写入/读回、批量插入、设置、write_count、busy 判定与 checkpoint。
+
+**构建 .pyd**（工具链在 `D:/tool/SDK/cargo/bin`，`rusqlite` 走 bundled SQLite）：
+
+```bash
+cd rust && PYO3_PYTHON="D:/project/magic video/.venv/Scripts/python.exe" \
+  cargo build --release --features python -p magic-db --lib
+cp rust/target/release/magic_db.dll app/magic_db.pyd
+cargo build -p magic-db --bin db_parity_cli   # CLI 对拍用
+```
+
+`app/magic_db.pyd` 被 `*.py[cod]` gitignore，不入库；换机器/换 Python 版本需重编。
+
+**当前默认状态：纯 Python，Rust 底座可一键启用但默认关闭**。`app/__init__.py` 根据环境变量把 `app.db` 绑定到 `app/db_rs.py` 代理；代理只替换单语句原语与设置读写，`get_conn` / `session` 仍转发 Python（返回 `sqlite3.Connection`，跨语言不可透传）。调用方（`api.py` / `watcher.py` / `daemon.py` 等）写 `from . import db` / `from app import db`，**零改动**。
+
+**启用 / 回滚**：
+
+```bash
+set MAGIC_RS_DB=1      # 启用 Rust 底座（.pyd 存在时）
+set MAGIC_RS_DB=       # 回滚：删除变量即可，无需改代码/重编译
+```
+
+**尚未迁移**：跨进程 `BEGIN IMMEDIATE` 读-改-写事务（`api.py` L1150/L1571）、播放进度/会话切分、`_data_fingerprint/_db_signature/_view_fingerprint` 缓存层，以及 `watched_list` 自动同步。这些与业务模块强耦合，放在阶段 5/6 逐块切换。
+
+**验证命令**（均不碰真实库）：
+
+```bash
+python rust/parity/run_db_parity.py          # Rust CLI vs Python，27 条
+python rust/parity/verify_db_pyd.py          # .pyd vs Python，27 条
+python -m unittest tests.test_magic_db -v    # 切换层 + 扩展，6 用例
+python run_changed_tests.py                  # 项目增量门禁
 ```

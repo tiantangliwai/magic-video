@@ -4,6 +4,7 @@ members = [
     "crates/magic-text",
     "crates/magic-core",
     "crates/magic-tree",
+    "crates/magic-db",
 ]
 
 [workspace.package]

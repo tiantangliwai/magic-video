@@ -22,3 +22,12 @@ if _os.environ.get("MAGIC_RS_TREE") == "1":
     from . import library_tree_rs as library_tree
 else:
     from . import library_tree
+
+# Rust 迁移阶段 4 的切换点：只替换 db.py 的单语句底座原语；
+# get_conn/session 仍由 Python 提供（返回 sqlite3.Connection，跨语言不可透传）。
+# - 未设环境变量 → 原来的纯 Python app/db.py（默认，100% 向后兼容）
+# - MAGIC_RS_DB=1 → app/db_rs.py 代理（内部选 Rust .pyd，失败自动降级）
+if _os.environ.get("MAGIC_RS_DB") == "1":
+    from . import db_rs as db
+else:
+    from . import db
