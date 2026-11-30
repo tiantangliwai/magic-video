@@ -75,7 +75,7 @@ rust/
 | **2 magic-core** | `scanner::parse_filename` + `importer` 解析层（12 纯函数） | 2–3 周 | 双重 960 条 parity 全一致（CLI + PyO3），6 单测全绿；**已完成 2026-11-30**（PyO3 就绪，默认未接生产，见 §9） |
 | **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | 双重 51 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（PyO3 可回滚切换，默认 Python，见 §10） |
 | **4 magic-db** | `rusqlite` 复刻 SQLite 底座 + 11 表 + WAL/迁移/设置 | 3–4 周 | 双重 27 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（底座可回滚切换，默认 Python，见 §11；指纹缓存/跨进程事务留后续阶段） |
-| **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 真机手测 `MANUAL_CHECKLIST`，逐项对齐 |
+| **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 第一批纯逻辑底座已完成（双重 237 条 parity + 9 单测全绿，见 §12）；真 Win32 调用仍需真机手测 `MANUAL_CHECKLIST`，逐项对齐 |
 | **6 magic-bridge** | Tauri commands / HTTP 桥接暴露 129 方法 | 1–2 周 | 前端 136 处 `call()` 逐方法连通 |
 | **7 magic-app** | 主程序/守护/远程服务分发 + 打包链重做 | 2–3 周 | 安装包真机七步验收 |
 
@@ -114,7 +114,8 @@ rust/
 - ✅ 阶段 2（2026-11-30）：`magic-core` 12 个纯函数重写 + PyO3 扩展 + 双重 960 条 parity 对拍全绿
 - ✅ 阶段 3（2026-11-30）：`magic-tree` 剧集树/目录树重写 + PyO3 扩展 + 双重 51 条 parity 对拍全绿
 - ✅ 阶段 4（2026-11-30）：`magic-db` SQLite 底座重写 + PyO3 扩展 + 双重 27 条 parity 对拍全绿
-- ⏳ 阶段 5–7：后续会话按排期推进
+- ✅ 阶段 5 第一批（2026-11-30）：`magic-native` 纯逻辑底座（runtime/potplayer/bluetooth/fileops/theme + 常量），双重 237 条 parity + 9 单测全绿；真 Win32 调用留后续切片（见 §12）
+- ⏳ 阶段 5 剩余真 Win32 切片 + 阶段 6–7：后续会话按排期推进
 
 ---
 
@@ -285,3 +286,39 @@ python rust/parity/verify_db_pyd.py          # .pyd vs Python，27 条
 python -m unittest tests.test_magic_db -v    # 切换层 + 扩展，6 用例
 python run_changed_tests.py                  # 项目增量门禁
 ```
+
+---
+
+## 12. 阶段 5 第一批 magic-native 交付与接入说明（2026-11-30）
+
+**已实现**：`rust/crates/magic-native/` 复刻 `app/` 中**可离线对拍的原生层纯逻辑**：
+
+| 模块 | 对应 Python | 覆盖范围 |
+|---|---|---|
+| `runtime` | `app/runtime.py` | `main/daemon/remote_command`、`command_line`、`autostart_command`（路径由调用方注入，冻结/源码两形态） |
+| `potplayer` | `app/potplayer.py` | 命令码常量表、`parse_media_name`、`format_seek`、`binding`、`speed_step`、`speed_plan`、`read_status` 数据整形、`play_args` 构造、banker's rounding |
+| `bluetooth` | `app/bluetooth.py` | 状态常量、`probe` 判定（渲染端点过滤 + 子串匹配 + Active 优先 + 默认设备比较，设备列表由调用方注入）、`configured_name` |
+| `fileops` | `app/file_ops.py` | `is_safe_video_path` / `is_safe_directory` 的绝对路径 + 视频后缀 + 系统目录黑名单 + roots 包含判定（exists 注入） |
+| `theme` | `app/theme_native.py` | DWM 常量 / COLORREF 颜色、`set_theme_state` 判定、`apply` 降级结果组装 |
+| `constants` | `app/single_instance.py` | 互斥体名 / 窗口标题 / 错误码常量表 |
+
+**未迁移（真机切片）**：`CreateMutexW` / `FindWindowW` / `ShowWindow` / `SetForegroundWindow`（单实例）、`DwmSetWindowAttribute`（标题栏）、`SHFileOperationW`（回收站）、`SendMessageTimeoutW` / `PostMessageW`（PotPlayer 控制）、`SetParent` / `SetWindowLongW`（内嵌播放器）、PyCaw COM（蓝牙实际切默认）、注册表 Run 项读写（自启）。这些强依赖真实桌面/驱动/第三方窗口，**无法离线对拍**，按 `MANUAL_CHECKLIST` 真机逐项验收，保留 Python sidecar 不切流。
+
+**默认状态：纯 Python，Rust 实现仅沉淀为已验证代码，不接生产**。与阶段 2 `magic-core` 同理——这批函数被各模块内部直接调用，切换需改大量调用点，收益低、风险高，故不加环境变量切换层；`app/magic_native.pyd` 作为可复用扩展产物存在（`.pyd` 被 gitignore，换机器/Python 版本需重新编译）。
+
+**验证命令**（全程不碰真实库 / 注册表 / 音频设备 / 窗口 / 磁盘）：
+
+```bash
+cargo build -p magic-native --bin native_parity_cli     # CLI 对拍入口
+cargo build --features python --release -p magic-native  # PyO3 扩展
+
+python rust/parity/run_native_parity.py          # Rust CLI vs Python，237 条
+python rust/parity/verify_native_pyd.py          # .pyd vs Python，237 条
+python -m unittest tests.test_magic_native -v    # 扩展契约，9 用例
+python run_changed_tests.py                      # 项目增量门禁
+```
+
+**对拍注意点**：
+- Python 的 `round(x, 2)` 用十进制正确舍入（half-even on decimal repr），Rust 侧用 `format!("{:.2}")` 对齐，避免 `x*100` 二进制误差（`2.675` 曾差 0.01，已修）。
+- Windows 路径拼接用反斜杠（`pathlib` 语义），CLI 按 root 是否含 `\` 决定分隔符。
+- `binding` / `speed_step` / `configured_name` 依赖 `db.get_setting`，parity 脚本 monkeypatch 注入外部值，Rust 侧接收显式 override 参数。

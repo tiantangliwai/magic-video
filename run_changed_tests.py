@@ -151,6 +151,19 @@ def modules_for(path: str) -> set[str]:
         return {ALL_TESTS_SENTINEL}
     if path.startswith("tests/") and Path(path).name.startswith("test_"):
         return {"tests." + Path(path).stem}
+    # Rust crate 源码改动映射到对应 PyO3 扩展单测（parity 脚本仍手动专门跑）。
+    rust_crate_tests = {
+        "crates/magic-text/": ("tests.test_textmatch_rs",),
+        "crates/magic-core/": ("tests.test_magic_core",),
+        "crates/magic-tree/": ("tests.test_magic_tree",),
+        "crates/magic-db/": ("tests.test_magic_db",),
+        "crates/magic-native/": ("tests.test_magic_native",),
+    }
+    if path.startswith("rust/"):
+        for prefix, mods in rust_crate_tests.items():
+            if prefix in path:
+                return set(mods)
+        return set()
     if path == "run_changed_tests.py":
         return {"tests.test_changed_tests"}
     if path in ("run_tests.py",):
