@@ -13,3 +13,12 @@ if _os.environ.get("MAGIC_RS_TEXTMATCH") == "1":
     from . import textmatch_rs as textmatch
 else:
     from . import textmatch
+
+# Rust 迁移阶段 3 的切换点：library_tree.build_tree 是纯函数，调用方统一写
+# ``from app import library_tree`` / ``from . import library_tree``，这里决定包属性指向。
+# - 未设环境变量 → 原来的纯 Python app/library_tree.py（默认，100% 向后兼容）
+# - MAGIC_RS_TREE=1 → app/library_tree_rs.py 代理（内部选 Rust .pyd，失败自动降级）
+if _os.environ.get("MAGIC_RS_TREE") == "1":
+    from . import library_tree_rs as library_tree
+else:
+    from . import library_tree

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/magic-text",
     "crates/magic-core",
+    "crates/magic-tree",
 ]
 
 [workspace.package]

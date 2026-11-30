@@ -7,7 +7,7 @@ mod python;
 mod importer;
 mod records;
 mod scanner;
-mod util;
+pub mod util;
 
 pub use importer::{
     clean_line, clean_watched_title, episode_from_filename, looks_like_season_only, movie_note,

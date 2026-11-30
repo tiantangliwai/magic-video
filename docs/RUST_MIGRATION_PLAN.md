@@ -73,7 +73,7 @@ rust/
 | **0 工具链** | 注入 PATH/CARGO_HOME/LIB/INCLUDE；建 workspace 骨架 | 0.5 天 | `cargo test` 跑通；Win32 链接验证通过（**已完成 2026-11-29**） |
 | **1 magic-text** | `textmatch.py` 11 函数 + 2 阈值 → Rust + PyO3 | 1–2 周 | 1423 条 CLI 对拍 + 1423 条 .pyd 对拍全一致，cargo test 8/8；**已完成 2026-11-30**（含 PyO3 切换链路，默认仍 Python，见 §5） |
 | **2 magic-core** | `scanner::parse_filename` + `importer` 解析层（12 纯函数） | 2–3 周 | 双重 960 条 parity 全一致（CLI + PyO3），6 单测全绿；**已完成 2026-11-30**（PyO3 就绪，默认未接生产，见 §9） |
-| **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | `test_library_tree` 全绿 |
+| **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | 双重 51 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（PyO3 可回滚切换，默认 Python，见 §10） |
 | **4 magic-db** | `rusqlite` 复刻 10 表 + WAL/事务/指纹缓存 | 3–4 周 | 写路径 parity + 双进程并发用例一致 |
 | **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 真机手测 `MANUAL_CHECKLIST`，逐项对齐 |
 | **6 magic-bridge** | Tauri commands / HTTP 桥接暴露 129 方法 | 1–2 周 | 前端 136 处 `call()` 逐方法连通 |
@@ -112,7 +112,8 @@ rust/
 - ✅ 阶段 0（2026-11-29）：工具链检查 + 环境变量修正 + 真实编译验证通过
 - ✅ 阶段 1（2026-11-30）：`magic-text` 完整重写 + PyO3 切换链路 + 双重 1423 条 parity 对拍全绿
 - ✅ 阶段 2（2026-11-30）：`magic-core` 12 个纯函数重写 + PyO3 扩展 + 双重 960 条 parity 对拍全绿
-- ⏳ 阶段 3–7：后续会话按排期推进
+- ✅ 阶段 3（2026-11-30）：`magic-tree` 剧集树/目录树重写 + PyO3 扩展 + 双重 51 条 parity 对拍全绿
+- ⏳ 阶段 4–7：后续会话按排期推进
 
 ---
 
@@ -187,4 +188,54 @@ python rust/parity/run_core_parity.py          # Rust CLI vs Python，960 条
 python rust/parity/verify_core_pyd.py          # .pyd vs Python，960 条
 python -m unittest tests.test_magic_core -v    # 扩展 6 用例
 python run_changed_tests.py                    # 项目增量门禁，6/6
+```
+
+---
+
+## 10. 阶段 3 magic-tree 交付与接入说明（2026-11-30）
+
+**已实现**：`rust/crates/magic-tree/` 复刻 `app/library_tree.py` 的展示层树构建：
+
+- `build_tree(rows, mode, directories, labels)`：作品树 / 目录树两种模式；未知模式按 Python 语义降级为作品树；
+- `series_tree`：中文名 / 发布目录 / 文件名候选键聚合、别名归并、标题 override、季节点；
+- `directory_tree`：按配置根目录裁剪相对路径，逐层创建目录节点；
+- `_collapse_versions`：同 `(季, 集)` 多版本合并，主条目按「已看完 > 有进度 > 体积大 > id 小」选取；
+- `_finalize`：计数、续播集、`all_done` / `file_ids` / `removable_count`、副标题、季号；
+- `Row` 以 `serde_json::Value` 承接原始行并 `#[serde(flatten)]` 保留额外字段，序列化时保持 Python dict 的 `null` / 数字原样。
+
+**关键 parity 修复**（51 条样本逐条对比，CLI 与 `.pyd` 双通道均 0 不一致）：
+
+1. 初版 `Row` 用 `String` 承接 `display_title` / `last_played_at`，Python 输入里的 `null` 导致整行反序列化失败并 fallback 空行；改为 `Value` + `py_str()` 对齐 Python `str(x or "")`。
+2. Python `_finalize` 里 `all_done` 与 `file_ids` 恒存在，Rust 初版用 `Option + skip_serializing_if` 省略；改为恒输出 `bool` / `list`。
+3. `_collapse_versions` 用「bucket 首次出现位置」替换锚点，避免按内容查 `order.index(primary)` 的错误。
+4. `folder_key_of` 必须先用 `_relative_parts` 裁掉配置根目录，否则非通用根名会错误参与分组。
+5. `version_entry` 的 `filename`/`path` 用 `x or ""`，`percent` 用 `x or 0`；`file_ids` 需 `int(id)` 而不是原样透传字符串 id。
+
+**构建 .pyd**（工具链在 `D:/tool/SDK/cargo/bin`）：
+
+```bash
+cd rust && PYO3_PYTHON="D:/project/magic video/.venv/Scripts/python.exe" \
+  cargo build --release --features python -p magic-tree --lib
+cp rust/target/release/magic_tree.dll app/magic_tree.pyd
+cargo build -p magic-tree --bin tree_parity_cli   # CLI 对拍用
+```
+
+`app/magic_tree.pyd` 被 `*.py[cod]` gitignore，不入库；换机器/换 Python 版本需重编。
+
+**当前默认状态：纯 Python，Rust 可一键启用但默认关闭**。`app/__init__.py` 在包初始化时根据环境变量把 `app.library_tree` 绑定到 `app/library_tree_rs.py` 代理；代理内部选 `.pyd` 或静默降级。调用方（`api.py` / `covers.py`）写的是 `from app import library_tree` / `from . import library_tree`，**零改动**；Python 原模块里 `_file_order` / `series_tree` 等内部函数继续由代理转发，测试 mock 不受影响。
+
+**启用 / 回滚**：
+
+```bash
+set MAGIC_RS_TREE=1      # 启用 Rust build_tree（.pyd 存在时）
+set MAGIC_RS_TREE=       # 回滚：删除变量即可，无需改代码/重编译
+```
+
+**验证命令**（均不碰真实库）：
+
+```bash
+python rust/parity/run_tree_parity.py          # Rust CLI vs Python，51 条
+python rust/parity/verify_tree_pyd.py          # .pyd vs Python，51 条
+python -m unittest tests.test_magic_tree -v    # 切换层 + 扩展，6 用例
+python run_changed_tests.py                    # 项目增量门禁
 ```

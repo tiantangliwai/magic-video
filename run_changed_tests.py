@@ -53,7 +53,8 @@ IMPACT: dict[str, tuple[str, ...]] = {
                          "tests.test_quicksearch", "tests.test_blacklist",
                          "tests.test_websearch"),
     "app/library_tree.py": ("tests.test_media_tree", "tests.test_covers",
-                            "tests.test_blacklist"),
+                            "tests.test_blacklist", "tests.test_magic_tree"),
+    "app/library_tree_rs.py": ("tests.test_magic_tree", "tests.test_media_tree"),
     "app/importer.py": ("tests.test_importer", "tests.test_importer_realworld",
                         "tests.test_watched_cleanup", "tests.test_watched_list",
                         "tests.test_sync_dedupe", "tests.test_auto_sync"),
@@ -82,7 +83,8 @@ IMPACT: dict[str, tuple[str, ...]] = {
     "app/metadata.py": ("tests.test_metadata", "tests.test_importer"),
     "app/obsidian.py": ("tests.test_obsidian",),
     "app/websearch.py": ("tests.test_websearch", "tests.test_blacklist"),
-    "app/__init__.py": ("tests.test_docs",),
+    "app/__init__.py": ("tests.test_docs", "tests.test_magic_tree",
+                        "tests.test_textmatch_rs"),
 }
 
 # 前端是共用文件：只跑持有「界面静态契约」的模块，不扩散到全部 28 个模块。
