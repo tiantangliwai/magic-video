@@ -45,6 +45,8 @@ fn run_op(v: &Value) -> Value {
         "get_watched_list" => {
             magic_service::get_watched_list(&db, arg_i64(v, "limit", 500), &arg_str(v, "keyword"), &state)
         }
+        "get_directories" => magic_service::get_directories(&db),
+        "scrape_cache_stats" => magic_service::scrape_cache_stats(&db, &now),
         other => json!({"error": format!("unknown op: {}", other)}),
     }
 }

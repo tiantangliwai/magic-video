@@ -109,6 +109,18 @@ fn get_watched_list_py(
     to_py(py, &crate::get_watched_list(text(db_path), limit, text(keyword), &state_from(state)?))
 }
 
+#[pyfunction(name = "get_directories")]
+#[pyo3(signature = (db_path))]
+fn get_directories_py(py: Python<'_>, db_path: Option<&str>) -> PyResult<PyObject> {
+    to_py(py, &crate::get_directories(text(db_path)))
+}
+
+#[pyfunction(name = "scrape_cache_stats")]
+#[pyo3(signature = (db_path, now))]
+fn scrape_cache_stats_py(py: Python<'_>, db_path: Option<&str>, now: Option<&str>) -> PyResult<PyObject> {
+    to_py(py, &crate::scrape_cache_stats(text(db_path), text(now)))
+}
+
 #[pymodule]
 fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_versions_py, m)?)?;
@@ -119,5 +131,7 @@ fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_work_meta_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_episode_review_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_watched_list_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_directories_py, m)?)?;
+    m.add_function(wrap_pyfunction!(scrape_cache_stats_py, m)?)?;
     Ok(())
 }

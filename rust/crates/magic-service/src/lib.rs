@@ -598,3 +598,52 @@ pub fn get_watched_list(db_path: &str, limit: i64, keyword: &str, state: &Blackl
         Value::Array(filtered)
     }
 }
+
+// ============================================================================
+// get_directories() —— 目录列表（含文件计数）
+// ============================================================================
+
+/// `get_directories`：scanner.list_directories() 的纯 DB 读。
+pub fn get_directories(db_path: &str) -> Value {
+    Value::Array(query_rows(
+        db_path,
+        concat!(
+            "SELECT d.*, (SELECT COUNT(*) FROM media_files f WHERE f.dir_id = d.id) AS files ",
+            "FROM directories d ORDER BY d.id"
+        ),
+        &[],
+    ))
+}
+
+// ============================================================================
+// scrape_cache_stats(now) —— 刮削缓存统计
+// ============================================================================
+
+/// `scrape_cache_stats`：metadata.scrape_cache_stats() 的纯 DB 读。now 注入对齐 db.now()。
+pub fn scrape_cache_stats(db_path: &str, now: &str) -> Value {
+    let total = magic_db::scalar(db_path, "SELECT COUNT(*) FROM scrape_cache", &[])
+        .ok()
+        .map(|v| int_or(Some(&v), 0))
+        .unwrap_or(0);
+    let expired = magic_db::scalar(
+        db_path,
+        "SELECT COUNT(*) FROM scrape_cache WHERE expires_at IS NOT NULL AND expires_at <= ?",
+        &[Value::String(now.to_string())],
+    )
+    .ok()
+    .map(|v| int_or(Some(&v), 0))
+    .unwrap_or(0);
+    let mut by_status = Map::new();
+    for row in query_rows(
+        db_path,
+        "SELECT status, COUNT(*) AS n FROM scrape_cache GROUP BY status",
+        &[],
+    ) {
+        if let Value::Object(m) = row {
+            let status = m.get("status").map(|v| py_str(Some(v))).unwrap_or_default();
+            let n = m.get("n").cloned().unwrap_or(Value::Null);
+            by_status.insert(status, n);
+        }
+    }
+    json!({"total": total, "expired": expired, "by_status": Value::Object(by_status)})
+}

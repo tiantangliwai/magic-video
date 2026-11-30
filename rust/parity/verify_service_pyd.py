@@ -101,6 +101,21 @@ conn.execute(
     "INSERT INTO work_meta(work_key, rating, tags, updated_at) VALUES (?,?,?,?)",
     ("葬送的芙莉莲", 9, "治愈,奇幻", FROZEN_NOW),
 )
+for did, path in [(1, "/media"), (2, "/archive")]:
+    conn.execute(
+        "INSERT INTO directories(id,path,enabled,file_count,created_at) VALUES (?,?,?,?,?)",
+        (did, path, 1, 0, FROZEN_NOW),
+    )
+for raw, status, exp in [
+    ("old", "hit", "2026-11-01 00:00:00"),
+    ("fresh", "miss", "2026-12-01 00:00:00"),
+    ("forever", "hit", None),
+    ("err", "error", "2026-11-10 00:00:00"),
+]:
+    conn.execute(
+        "INSERT INTO scrape_cache(raw_title,status,expires_at,created_at) VALUES (?,?,?,?)",
+        (raw, status, exp, FROZEN_NOW),
+    )
 conn.commit()
 conn.close()
 
@@ -146,6 +161,12 @@ with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(api_mod, "datet
         blacklist._CLAUSE_CACHE.clear()
         check(f"get_watched_list({limit},{keyword!r})", api.get_watched_list(limit, keyword),
               rs.get_watched_list(DB, limit, keyword, state))
+
+from app import scanner, metadata
+with mock.patch.object(config, "DB_PATH", DB):
+    check("get_directories()", scanner.list_directories(), rs.get_directories(DB))
+with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(db, "now", lambda: FROZEN_NOW):
+    check("scrape_cache_stats()", metadata.scrape_cache_stats(), rs.scrape_cache_stats(DB, FROZEN_NOW))
 
 td.cleanup()
 

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PYD = ROOT / "app" / "magic_service.pyd"
 
 REQUIRED = ["get_versions", "get_stats", "get_history", "get_watch_stats", "get_watch_calendar",
-            "get_work_meta", "get_episode_review", "get_watched_list"]
+            "get_work_meta", "get_episode_review", "get_watched_list", "get_directories", "scrape_cache_stats"]
 FROZEN_NOW = "2026-11-30 14:35:10"
 FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
 
@@ -99,6 +99,20 @@ def _build_db():
         "INSERT INTO work_meta(work_key, rating, tags, updated_at) VALUES (?,?,?,?)",
         ("葬送的芙莉莲", 9, "治愈,奇幻", FROZEN_NOW),
     )
+    for did, dir_path in [(1, "/media"), (2, "/archive")]:
+        conn.execute(
+            "INSERT INTO directories(id,path,enabled,file_count,created_at) VALUES (?,?,?,?,?)",
+            (did, dir_path, 1, 0, FROZEN_NOW),
+        )
+    for raw, status, exp in [
+        ("old", "hit", "2026-11-01 00:00:00"),
+        ("fresh", "miss", "2026-12-01 00:00:00"),
+        ("forever", "hit", None),
+    ]:
+        conn.execute(
+            "INSERT INTO scrape_cache(raw_title,status,expires_at,created_at) VALUES (?,?,?,?)",
+            (raw, status, exp, FROZEN_NOW),
+        )
     conn.commit()
     conn.close()
     with mock.patch.object(config, "DB_PATH", path), mock.patch.object(db, "write_count", lambda: 0):
@@ -196,6 +210,19 @@ class MagicServiceTests(unittest.TestCase):
                 blacklist._CLAUSE_CACHE.clear()
                 py = self.api.get_watched_list(limit, keyword)
             self.assertEqual(_norm(py), _norm(self.rust.get_watched_list(self.db_path, limit, keyword, self.state)))
+
+    def test_12_get_directories_align(self):
+        from app import config, scanner
+        with mock.patch.object(config, "DB_PATH", self.db_path):
+            py = scanner.list_directories()
+        self.assertEqual(_norm(py), _norm(self.rust.get_directories(self.db_path)))
+
+    def test_13_scrape_cache_stats_align(self):
+        from app import config, db, metadata
+        with mock.patch.object(config, "DB_PATH", self.db_path), \
+             mock.patch.object(db, "now", lambda: FROZEN_NOW):
+            py = metadata.scrape_cache_stats()
+        self.assertEqual(_norm(py), _norm(self.rust.scrape_cache_stats(self.db_path, FROZEN_NOW)))
 
 
 class MagicServiceSwitchTests(unittest.TestCase):

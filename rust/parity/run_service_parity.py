@@ -128,6 +128,23 @@ conn.execute(
     "INSERT INTO work_meta(work_key, rating, tags, updated_at) VALUES (?,?,?,?)",
     ("葬送的芙莉莲", 9, "治愈,奇幻", FROZEN_NOW),
 )
+# directories
+for did, path in [(1, "/media"), (2, "/archive")]:
+    conn.execute(
+        "INSERT INTO directories(id,path,enabled,file_count,created_at) VALUES (?,?,?,?,?)",
+        (did, path, 1, 0, FROZEN_NOW),
+    )
+# scrape_cache：1 个过期、1 个未过期、1 个永不过期
+for raw, status, exp in [
+    ("old", "hit", "2026-11-01 00:00:00"),
+    ("fresh", "miss", "2026-12-01 00:00:00"),
+    ("forever", "hit", None),
+    ("err", "error", "2026-11-10 00:00:00"),
+]:
+    conn.execute(
+        "INSERT INTO scrape_cache(raw_title,status,expires_at,created_at) VALUES (?,?,?,?)",
+        (raw, status, exp, FROZEN_NOW),
+    )
 conn.commit()
 conn.close()
 
@@ -213,6 +230,20 @@ for limit, keyword in [(500, ""), (1, ""), (500, "芙莉莲"), (500, "%"), (500,
         py = api.get_watched_list(limit, keyword)
     rs = run_cli({**COMMON, "op": "get_watched_list", "limit": limit, "keyword": keyword})
     check(f"get_watched_list({limit},{keyword!r})", py, rs)
+
+# get_directories（走 scanner.list_directories → db.rows）
+from app import scanner
+with mock.patch.object(config, "DB_PATH", DB):
+    py = scanner.list_directories()
+rs = run_cli({**COMMON, "op": "get_directories"})
+check("get_directories()", py, rs)
+
+# scrape_cache_stats（patch db.now 冻结）
+from app import metadata
+with mock.patch.object(config, "DB_PATH", DB), mock.patch.object(db, "now", lambda: FROZEN_NOW):
+    py = metadata.scrape_cache_stats()
+rs = run_cli({**COMMON, "op": "scrape_cache_stats"})
+check("scrape_cache_stats()", py, rs)
 
 # title_lang_pref=orig 分支：直接改隔离库的设置，Python 侧 _display_title_expr 会读到 orig，
 # CLI 侧注入 pref=orig，两边走同一分支。
