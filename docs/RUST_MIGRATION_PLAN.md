@@ -76,7 +76,7 @@ rust/
 | **3 magic-tree** | `library_tree` 剧集树/剧集墙纯逻辑 | 2 周 | 双重 51 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（PyO3 可回滚切换，默认 Python，见 §10） |
 | **4 magic-db** | `rusqlite` 复刻 SQLite 底座 + 11 表 + WAL/迁移/设置 | 3–4 周 | 双重 27 条 parity 全一致（CLI + PyO3）+ 6 单测全绿；**已完成 2026-11-30**（底座可回滚切换，默认 Python，见 §11；指纹缓存/跨进程事务留后续阶段） |
 | **5 magic-native** | `windows-rs` 重写 8 类原生能力 | 4–8 周 | 第一批纯逻辑底座（双重 237 条 parity）+ 第二批真 Win32 封装（编译 + 真机只读验证 PotPlayer 状态读取通过）均已完成，10 单测全绿（见 §12/§13）；改状态的真机项（`MANUAL_CHECKLIST` 见 §13）仍需人工逐项验收 |
-| **6 magic-bridge** | Tauri commands / HTTP 桥接暴露 129 方法 | 1–2 周 | 前端 136 处 `call()` 逐方法连通 |
+| **6 magic-bridge** | Tauri commands / HTTP 桥接暴露 129 方法 | 1–2 周 | 第一批：单通道 `bridge(name,args)` 契约底座（白名单/脱敏/响应封装），双重 254 条 parity + 8 单测全绿（见 §14）；业务方法执行仍走 Python sidecar，Tauri 前端接入留阶段 7 |
 | **7 magic-app** | 主程序/守护/远程服务分发 + 打包链重做 | 2–3 周 | 安装包真机七步验收 |
 
 **合计 12–25 周（约 3–6 人月）**。阶段 1–3 是纯逻辑、风险最低，可先做；阶段 5（原生层）风险最高，最后做且保留 Python sidecar 作为退路。
@@ -116,7 +116,8 @@ rust/
 - ✅ 阶段 4（2026-11-30）：`magic-db` SQLite 底座重写 + PyO3 扩展 + 双重 27 条 parity 对拍全绿
 - ✅ 阶段 5 第一批（2026-11-30）：`magic-native` 纯逻辑底座（runtime/potplayer/bluetooth/fileops/theme + 常量），双重 237 条 parity + 9 单测全绿（见 §12）
 - ✅ 阶段 5 第二批（2026-11-30）：真 Win32 封装（单实例互斥体 / 注册表自启 / DWM 标题栏 / 回收站 / PotPlayer 消息 / 窗口嵌入），windows-sys 0.59 编译级验证 + 真机只读验证（PotPlayer 状态读取通过），10 单测全绿；默认不切流（见 §13）
-- ⏳ 阶段 5 真机手测清单（§13，人工执行）+ 阶段 6–7：后续会话按排期推进
+- ✅ 阶段 6 第一批（2026-11-30）：`magic-bridge` 单通道契约底座（白名单 / 脱敏 / 响应封装），双重 254 条 parity + 8 单测全绿；业务方法执行仍走 Python sidecar，默认不切流（见 §14）
+- ⏳ 阶段 5 真机手测清单（§13，人工执行）+ 阶段 6 Tauri 前端接入 + 阶段 7：后续会话按排期推进
 
 ---
 
@@ -371,3 +372,34 @@ python rust/parity/verify_native_pyd.py          # 纯逻辑 .pyd 237 条
 python -m unittest tests.test_magic_native -v    # 10 用例（含真机只读冒烟）
 python run_changed_tests.py                      # 项目增量门禁
 ```
+
+---
+
+## 14. 阶段 6 第一批 magic-bridge 单通道契约底座（2026-11-30）
+
+**背景**：`app/api.py` 共 127 个公开方法（`Api` 类，规划旧口径 129），前端 `web/app.js:127-132` 的 `call(name,...args)` 与 `window.pywebview.api[name]` 是恒等映射，无统一分发。PWA 端 `web/pwa.js:216` 伪造同名 api，`app/remote_server.py:136-156` 用 `ALLOWED_METHODS` 白名单 + 反射转发，并对 `get_app_info` / `get_settings` 二次脱敏。`TAURI_MIGRATION_ASSESSMENT.md:175` 建议桥接层只暴露**一个** `bridge(name,args)` 单通道，前端 132 处调用点零修改。
+
+**已实现**：`rust/crates/magic-bridge/` 复刻桥接的**安全边界与响应契约**（全部纯逻辑、可离线对拍）：
+
+| 模块 | 对应 Python | 覆盖 |
+|---|---|---|
+| `allowlist` | `remote_server.py:40-63` | `READ_METHODS`(28) / `WRITE_METHODS`(26) / `ALLOWED_METHODS`(54) 逐字复刻，`is_allowed/is_read/is_write` 精确匹配（无 trim） |
+| `sanitize` | `remote_server.py:127-151` | `sanitize_app_info`（只留 version/theme/poster_columns）、`get_settings` 二次兜底 pop 6 个敏感键（db_path/autostart_command/app_dir/potplayer/python/remote_token） |
+| `contract` | `remote_server.py:136-156` | `authorize`（白名单 + 实现判定）、`wrap_result`（脱敏后封装）、`wrap_type_error`/`wrap_exception`（参数不匹配 / 调用失败两种前缀）、`bridge_call` 组合 |
+
+**安全边界验证**：`set_cover` / 播放 / 进程 / 网络 / 文件对话框类方法（共 20 个拒绝样本）一律不进白名单，PWA 能力不扩张；`get_app_info` / `get_settings` 绝不外泄本机路径与 token。
+
+**默认不切流**：`app/magic_bridge.pyd` 暴露 13 个契约函数（前缀无，纯契约名），供阶段 7 Tauri 接入与诊断。实际业务方法执行仍由 Python sidecar（`Api` 类）承担——127 方法里约 55 个纯 SQL + 已迁移纯逻辑、约 42 个依赖未迁移业务模块（backup/importer/covers/...）、约 30 个必须真机，逐个搬 Rust 的工作量大且风险高，按"渐进混合"路线保留 sidecar。
+
+**验证全绿**：
+
+```bash
+cargo build -p magic-bridge --bin bridge_parity_cli
+cargo build --features python --release -p magic-bridge
+python rust/parity/run_bridge_parity.py          # Rust CLI vs Python，254 条
+python rust/parity/verify_bridge_pyd.py          # .pyd vs Python，254 条
+python -m unittest tests.test_magic_bridge -v    # 契约与安全边界，8 用例
+python run_changed_tests.py                      # 项目增量门禁
+```
+
+**尚未迁移（阶段 6 后续 / 阶段 7）**：① 把 127 个业务方法的执行从 `Api` 搬进 Rust（约 55 个纯逻辑可优先，需补 `BEGIN IMMEDIATE` 跨进程事务与指纹缓存层）；② Tauri `#[command] bridge` + 前端 `call()` 换 transport（`invoke('bridge',{name,args})`），保留失败回退 pywebview；③ 内嵌播放器 HWND 在 Tauri 场景需重新注入；④ PWA 白名单 62 方法与脱敏边界必须随桥接一并保留。
