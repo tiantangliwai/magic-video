@@ -168,6 +168,32 @@ for keyword, limit in [("", 300), ("芙莉莲", 300), ("mkv", 2)]:
         py = api.get_media_files(keyword, limit)
     check(f"get_media_files({keyword!r},{limit})", py, rs.get_media_files(DB, keyword, limit, "cn", state))
 
+# get_completed / get_continue_watching_rows：下沉到 Rust 的主体 SQL + blacklist 过滤部分。
+def _cw_py_rows(sql, params):
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        expr = api_mod._display_title_expr()
+        rows = db.rows(sql.format(expr=expr), tuple(params))
+        return blacklist.filter_rows(rows, keys=("display_title", "filename", "title_guess"))
+
+COMPLETED_SQL = (
+    "SELECT p.*, f.filename, f.path, f.title_guess, f.deleted_at, {expr} AS display_title, "
+    "f.season_no, f.episode_no FROM watch_progress p JOIN media_files f ON f.id = p.file_id "
+    "WHERE p.completed = 1 ORDER BY p.last_played_at DESC LIMIT ?"
+)
+CONTINUE_SQL = (
+    "SELECT p.*, f.filename, f.path, f.title_guess, f.deleted_at, {expr} AS display_title, "
+    "f.season_no, f.episode_no FROM watch_progress p JOIN media_files f ON f.id = p.file_id "
+    "WHERE p.completed = 0 AND p.position_ms > 0 AND p.dismissed_at IS NULL "
+    "ORDER BY p.last_played_at DESC LIMIT ?"
+)
+for limit in [50, 1, 0]:
+    check(f"get_completed({limit})", _cw_py_rows(COMPLETED_SQL, (int(limit),)),
+          rs.get_completed(DB, limit, "cn", state))
+for size in [50, 1, 0]:
+    check(f"get_continue_watching_rows({size})", _cw_py_rows(CONTINUE_SQL, (size,)),
+          rs.get_continue_watching_rows(DB, size, "cn", state))
+
 from app import scanner, metadata
 with mock.patch.object(config, "DB_PATH", DB):
     check("get_directories()", scanner.list_directories(), rs.get_directories(DB))

@@ -25,7 +25,7 @@ PYD = ROOT / "app" / "magic_service.pyd"
 
 REQUIRED = ["get_versions", "get_stats", "get_history", "get_watch_stats", "get_watch_calendar",
             "get_work_meta", "get_episode_review", "get_watched_list", "get_directories", "scrape_cache_stats",
-            "get_media_files"]
+            "get_media_files", "get_completed", "get_continue_watching_rows"]
 FROZEN_NOW = "2026-11-30 14:35:10"
 FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
 
@@ -233,6 +233,45 @@ class MagicServiceTests(unittest.TestCase):
                 py = self.api.get_media_files(keyword, limit)
             self.assertEqual(_norm(py), _norm(self.rust.get_media_files(self.db_path, keyword, limit, "cn", self.state)))
 
+    def test_15_completed_rows_align(self):
+        """get_completed 下沉部分：主体 SQL + blacklist（树 helper 留 Python 不在此对拍）。"""
+        from app import config, db, blacklist, api as api_mod
+        sql = (
+            "SELECT p.*, f.filename, f.path, f.title_guess, f.deleted_at, {expr} AS display_title, "
+            "f.season_no, f.episode_no FROM watch_progress p JOIN media_files f ON f.id = p.file_id "
+            "WHERE p.completed = 1 ORDER BY p.last_played_at DESC LIMIT ?"
+        )
+        for limit in [50, 1, 0]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                blacklist._CLAUSE_CACHE.clear()
+                expr = api_mod._display_title_expr()
+                py = blacklist.filter_rows(
+                    db.rows(sql.format(expr=expr), (int(limit),)),
+                    keys=("display_title", "filename", "title_guess"),
+                )
+            rs = self.rust.get_completed(self.db_path, limit, "cn", self.state)
+            self.assertEqual(_norm(py), _norm(rs))
+
+    def test_16_continue_watching_rows_align(self):
+        """get_continue_watching 下沉部分：主体 SQL + blacklist。"""
+        from app import config, db, blacklist, api as api_mod
+        sql = (
+            "SELECT p.*, f.filename, f.path, f.title_guess, f.deleted_at, {expr} AS display_title, "
+            "f.season_no, f.episode_no FROM watch_progress p JOIN media_files f ON f.id = p.file_id "
+            "WHERE p.completed = 0 AND p.position_ms > 0 AND p.dismissed_at IS NULL "
+            "ORDER BY p.last_played_at DESC LIMIT ?"
+        )
+        for size in [50, 1, 0]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                blacklist._CLAUSE_CACHE.clear()
+                expr = api_mod._display_title_expr()
+                py = blacklist.filter_rows(
+                    db.rows(sql.format(expr=expr), (size,)),
+                    keys=("display_title", "filename", "title_guess"),
+                )
+            rs = self.rust.get_continue_watching_rows(self.db_path, size, "cn", self.state)
+            self.assertEqual(_norm(py), _norm(rs))
+
 
 class MagicServiceSwitchTests(unittest.TestCase):
     """切换层：默认纯 Python、启用 Rust patch。"""
@@ -267,3 +306,48 @@ class MagicServiceSwitchTests(unittest.TestCase):
         finally:
             os.environ.pop("MAGIC_RS_SERVICE", None)
             importlib.reload(mod)
+
+    def test_09_cw_wrappers_keep_tree_helpers(self):
+        """get_completed/get_continue_watching 的 Rust wrapper 保留 Python 树 helper 调用链。"""
+        import app.api_service_rs as mod
+        rust = mock.MagicMock()
+        rust.get_completed.return_value = [{"file_id": 1, "display_title": "A", "last_played_at": "x"}]
+        rust.get_continue_watching_rows.return_value = [
+            {"file_id": 2, "display_title": "B", "last_played_at": "y"}
+        ]
+        orig_rust = mod._rust
+        orig_patched = mod._PATCHED
+        try:
+            mod._rust = rust
+            mod._PATCHED = False
+
+            class FakeApi:
+                def __init__(self):
+                    self.attached = []
+                    self.followups = []
+
+                def _attach_work_titles(self, rows):
+                    self.attached.append(list(rows))
+                    return rows
+
+                def _completed_followups(self, size, seen):
+                    self.followups.append((size, seen))
+                    return []
+
+            mod.patch(FakeApi)
+            api = FakeApi()
+            with mock.patch.object(mod, "_state", lambda: {}), \
+                 mock.patch.object(mod.db, "get_setting", lambda k, d=None: "cn"):
+                done = api.get_completed(50)
+                cont = api.get_continue_watching(50)
+            # 两个 wrapper 各调一次 _attach_work_titles（get_completed + get_continue_watching）
+            self.assertEqual([1], [r["file_id"] for r in done])
+            # get_continue_watching：Rust 行 → _completed_followups(seen) → sort → slice → _attach_work_titles
+            self.assertEqual(1, len(api.followups))
+            self.assertEqual(50, api.followups[0][0])
+            self.assertEqual({"B"}, api.followups[0][1])
+            self.assertEqual(2, len(api.attached))  # 两次 wrapper 各调一次
+            self.assertEqual([2], [r["file_id"] for r in cont])
+        finally:
+            mod._rust = orig_rust
+            mod._PATCHED = orig_patched

@@ -120,7 +120,7 @@ rust/
 - ✅ 业务全量 Rust 化 · blacklist（2026-11-30）：`magic-blacklist` 全量复刻，双重 84/58 条 parity + 11 单测；可回滚代理 `MAGIC_RS_BLACKLIST`（见 §15.1）
 - ✅ 业务全量 Rust 化 · watchlist（2026-11-30）：`magic-watchlist` 纯逻辑 + DB CRUD + items，双重 40/25 条 parity + 10 单测；代理 `MAGIC_RS_WATCHLIST`（见 §15.2）
 - ✅ 业务全量 Rust 化 · listimport/backup（2026-11-30）：`magic-io` 8 纯解析函数，双重 58/58 条 parity + 11 单测；代理 `MAGIC_RS_IO`（见 §15.3）
-- ✅ 业务全量 Rust 化 · service（2026-11-30）：`magic-service` Api 11 只读方法（versions/stats/history/watch_stats/calendar/work_meta/episode_review/watched_list/directories/scrape_cache_stats/media_files），双重 36/25 条 parity + 14 单测；代理 `MAGIC_RS_SERVICE`（见 §15.4）
+- ✅ 业务全量 Rust 化 · service（2026-11-30）：`magic-service` Api 13 只读方法（versions/stats/history/watch_stats/calendar/work_meta/episode_review/watched_list/directories/scrape_cache_stats/media_files + completed/continue_watching 主体行），双重 44/31 条 parity + 17 单测；代理 `MAGIC_RS_SERVICE`（见 §15.4）
 - ⏳ 阶段 5 真机手测清单（§13，人工执行）+ 阶段 6 Tauri 前端接入 + 阶段 7 + service 后续批次：后续会话按排期推进
 
 ---
@@ -483,7 +483,7 @@ python run_changed_tests.py                  # 增量门禁 118/118
 ```
 XML 解析错误文案属第三方解析器细节（Python=expat / Rust=roxmltree），parity 按结构对齐、文案归一化为占位符，不逐字比对。全程 db_guard 守卫，不碰库、不联网。
 
-### 15.4 magic-service 完成（Api 只读方法，四批共 11 个）
+### 15.4 magic-service 完成（Api 只读方法，五批共 13 个函数）
 
 **已实现**：`rust/crates/magic-service/` 复刻 `app/api.py` 中 10 个可离线 parity 只读方法（Explore 只读诊断从 166 方法里分层筛出）。第一批 watch-progress 只读簇 5 个：
 
@@ -516,17 +516,24 @@ XML 解析错误文案属第三方解析器细节（Python=expat / Rust=roxmltre
 |---|---|
 | `get_media_files` | 平铺媒体文件列表，display_title + watch_progress 左连接 + blacklist SQL 粗筛，keyword 只 strip 不转义 |
 
+第五批继续观看页 2 个（只下沉「主体 SQL + blacklist 过滤」返回裸行）：
+
+| 方法 | 对齐要点 |
+|---|---|
+| `get_completed` | completed=1 全量（不排除 dismissed/deleted），`int(limit)` 不钳制，黑名单项滤行 |
+| `get_continue_watching_rows` | completed=0 + position_ms>0 + dismissed_at IS NULL，size 由 Python 算好传入不二次钳制；树依赖 helper（_attach_work_titles / _completed_followups）留 Python 代理层，端到端对拍完整返回一致 |
+
 **依赖注入（parity 关键）**：blacklist state 由 Python 侧构造（复用 `blacklist._state()`）注入，日期 `now` 冻结注入——CLI 与 .pyd 两通道共享同一快照，不依赖进程当前时间。公共原语复用 magic-db（rows/row/get_setting）+ magic-blacklist（sql_clause/filter_rows）+ magic-core（py_int/NFKC）；日期运算用 chrono 0.4（已在 lock）；Python 风格 round 用十进制格式化（half-even）。
 
-**可回滚代理**：`app/api_service_rs.py::patch(Api)` —— api.py 末尾 3 行钩子，默认 `MAGIC_RS_SERVICE` 未设时 patch 是 no-op（生产零影响）；=1 且 .pyd 存在时替换上述 11 方法，.pyd 缺失静默降级。方法体本身不动，删除环境变量秒级回滚。Api 实例依赖的 _window/_last_scan 等状态这些只读方法不用，patch 安全。
+**可回滚代理**：`app/api_service_rs.py::patch(Api)` —— api.py 末尾 3 行钩子，默认 `MAGIC_RS_SERVICE` 未设时 patch 是 no-op（生产零影响）；=1 且 .pyd 存在时替换上述 13 方法，.pyd 缺失静默降级。方法体本身不动，删除环境变量秒级回滚。Api 实例依赖的 _window/_last_scan 等状态这些只读方法不用，patch 安全。
 
 **验证全绿**：
 ```bash
-python rust/parity/run_service_parity.py       # Rust CLI vs Python，36 条（含 title_lang_pref=orig 分支）
-python rust/parity/verify_service_pyd.py       # .pyd vs Python，25 条
-python -m unittest tests.test_magic_service -v # 导出/对齐/降级，14 用例
-python run_changed_tests.py                    # 增量门禁 421/421
+python rust/parity/run_service_parity.py       # Rust CLI vs Python，44 条（含 title_lang_pref=orig 分支）
+python rust/parity/verify_service_pyd.py       # .pyd vs Python，31 条
+python -m unittest tests.test_magic_service -v # 导出/对齐/降级，17 用例
+python run_changed_tests.py                    # 增量门禁 424/424
 ```
 全程单隔离库 + db_guard + 冻结 now，绝不碰 `D:/magicvideo/library.db`。
 
-**剩余批次**：B 类（get_media_files_page / get_media_tree / get_poster_wall / get_continue_watching）依赖树 / 封面 / 缓存指纹 / MediaIndex 派生字段，传输成本高，留 Python sidecar；C 类真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框）保留 Python sidecar。A 类只读 DB 方法（除写方法 parity 外）已全部覆盖。
+**剩余批次**：B 类（get_media_files_page / get_media_tree / get_poster_wall）依赖整棵树 / 封面 / 缓存指纹，传输成本高，留 Python sidecar；get_continue_watching / get_completed 的主体已 Rust 化（树 helper 留 Python）；C 类真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框）保留 Python sidecar。A 类只读 DB 方法（除写方法 parity 外）已全部覆盖。

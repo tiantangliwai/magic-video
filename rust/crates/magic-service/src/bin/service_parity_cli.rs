@@ -50,6 +50,12 @@ fn run_op(v: &Value) -> Value {
         "get_media_files" => magic_service::get_media_files(
             &db, &arg_str(v, "keyword"), arg_i64(v, "limit", 300), &pref, &state,
         ),
+        "get_completed" => magic_service::get_completed(
+            &db, arg_i64(v, "limit", 50), &pref, &state,
+        ),
+        "get_continue_watching_rows" => magic_service::get_continue_watching_rows(
+            &db, arg_i64(v, "size", 50), &pref, &state,
+        ),
         other => json!({"error": format!("unknown op: {}", other)}),
     }
 }

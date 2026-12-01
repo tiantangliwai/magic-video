@@ -134,6 +134,30 @@ fn get_media_files_py(
     to_py(py, &crate::get_media_files(text(db_path), text(keyword), limit, text(pref), &state_from(state)?))
 }
 
+#[pyfunction(name = "get_completed")]
+#[pyo3(signature = (db_path, limit, pref, state))]
+fn get_completed_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    limit: i64,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_completed(text(db_path), limit, text(pref), &state_from(state)?))
+}
+
+#[pyfunction(name = "get_continue_watching_rows")]
+#[pyo3(signature = (db_path, size, pref, state))]
+fn get_continue_watching_rows_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    size: i64,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    to_py(py, &crate::get_continue_watching_rows(text(db_path), size, text(pref), &state_from(state)?))
+}
+
 #[pymodule]
 fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_versions_py, m)?)?;
@@ -147,5 +171,7 @@ fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_directories_py, m)?)?;
     m.add_function(wrap_pyfunction!(scrape_cache_stats_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_media_files_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_completed_py, m)?)?;
+    m.add_function(wrap_pyfunction!(get_continue_watching_rows_py, m)?)?;
     Ok(())
 }

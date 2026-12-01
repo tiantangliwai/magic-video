@@ -4,6 +4,8 @@
 - get_versions / get_stats / get_history / get_watch_stats / get_watch_calendar
 - get_work_meta / get_episode_review / get_watched_list / get_directories / scrape_cache_stats
 - get_media_files
+- get_completed / get_continue_watching（主体 SQL + blacklist 过滤走 Rust，
+  树依赖的 _attach_work_titles / _completed_followups 仍走 Python）
 
 默认（未设 MAGIC_RS_SERVICE）调用 ``patch`` 是个 no-op，生产零影响。
 设置 MAGIC_RS_SERVICE=1 且 magic_service.pyd 存在时才替换；.pyd 缺失自动降级。
@@ -24,7 +26,7 @@ if os.environ.get("MAGIC_RS_SERVICE") == "1":
     try:
         from . import magic_service as _candidate
 
-        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "get_media_files"):
+        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "get_completed"):
             _rust = _candidate
     except (ImportError, OSError):
         _rust = None
@@ -100,6 +102,26 @@ def patch(api_cls) -> None:
             str(db.get_setting("title_lang_pref", "cn") or "cn"), _state(),
         ))
 
+    def get_completed(self, limit=50):
+        # 主体 SQL + blacklist 过滤走 Rust；work_title 补全过程保留 Python
+        # （依赖 get_media_tree 缓存对象 + 异常吞噬语义）。
+        rows = list(_rust.get_completed(
+            _path(), int(limit), str(db.get_setting("title_lang_pref", "cn") or "cn"), _state(),
+        ))
+        return self._attach_work_titles(rows)
+
+    def get_continue_watching(self, limit=50):
+        # size 由 Python 算好（Rust 不做二次钳制）；seen/sort/slice 必须在
+        # _completed_followups 之后、_attach_work_titles 之前，全部留 Python。
+        size = max(1, int(limit or 50))
+        rows = list(_rust.get_continue_watching_rows(
+            _path(), size, str(db.get_setting("title_lang_pref", "cn") or "cn"), _state(),
+        ))
+        seen = {str(r.get("display_title") or r.get("filename") or "").strip() for r in rows}
+        rows.extend(self._completed_followups(size, seen))
+        rows.sort(key=lambda r: str(r.get("last_played_at") or ""), reverse=True)
+        return self._attach_work_titles(rows[:size])
+
     for name, fn in [
         ("get_versions", get_versions),
         ("get_stats", get_stats),
@@ -112,5 +134,7 @@ def patch(api_cls) -> None:
         ("get_directories", get_directories),
         ("scrape_cache_stats", scrape_cache_stats),
         ("get_media_files", get_media_files),
+        ("get_completed", get_completed),
+        ("get_continue_watching", get_continue_watching),
     ]:
         setattr(api_cls, name, fn)

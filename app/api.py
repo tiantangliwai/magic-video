@@ -3510,7 +3510,8 @@ class Api:
 # 生产零影响；MAGIC_RS_SERVICE=1 且 magic_service.pyd 存在时，把 5 个只读方法
 # （get_versions/get_stats/get_history/get_watch_stats/get_watch_calendar/
 # get_work_meta/get_episode_review/get_watched_list/get_directories/
-# scrape_cache_stats/get_media_files）替换为 Rust 版。
+# scrape_cache_stats/get_media_files/get_completed/get_continue_watching）替换为 Rust 版。
+# 后两者仅主体 SQL + blacklist 过滤走 Rust，树依赖 helper 保留 Python。
 # 方法体本身不动，删除环境变量即秒级回滚。
 from . import api_service_rs as _api_service_rs  # noqa: E402
 

@@ -679,3 +679,45 @@ pub fn get_media_files(db_path: &str, keyword: &str, limit: i64, pref: &str, sta
     params.push(Value::from(limit));
     Value::Array(query_rows(db_path, &sql, &params))
 }
+
+// ============================================================================
+// get_completed / get_continue_watching_rows —— 继续观看页的主体行查询
+// ============================================================================
+// 这两个方法只把「主体 SQL + blacklist 过滤」下沉到 Rust，返回裸行。
+// 树依赖的 helper（_attach_work_titles / _completed_followups）留 Python 代理层：
+// 它们依赖 get_media_tree 缓存对象 + player_adjacent，且 _attach_work_titles 有异常吞噬语义。
+
+/// `get_completed`：已看完条目主体行。
+/// limit 语义：Python `int(limit)` **不钳制**，原值传给 SQLite LIMIT（负数=不限，0=空）。
+/// WHERE 不排除 dismissed / deleted_at（对齐 Python：回收站文件仍可读）。
+pub fn get_completed(db_path: &str, limit: i64, pref: &str, state: &BlacklistState) -> Value {
+    let expr = display_title_expr(pref);
+    let sql = format!(concat!(
+        "SELECT p.*, f.filename, f.path, f.title_guess, f.deleted_at, {expr} AS display_title, ",
+        "f.season_no, f.episode_no ",
+        "FROM watch_progress p JOIN media_files f ON f.id = p.file_id ",
+        "WHERE p.completed = 1 ORDER BY p.last_played_at DESC LIMIT ?"
+    ), expr = expr);
+    let rows = query_rows(db_path, &sql, &[Value::from(limit)]);
+    let keys: Vec<String> = vec!["display_title".into(), "filename".into(), "title_guess".into()];
+    Value::Array(magic_blacklist::filter_rows(&rows, &keys, state))
+}
+
+/// `get_continue_watching_rows`：未看完条目主体行。
+/// size 由 Python 代理层 `max(1, int(limit or 50))` 算好后传入，Rust 不做二次钳制。
+/// WHERE：completed=0 AND position_ms>0 AND dismissed_at IS NULL。
+pub fn get_continue_watching_rows(
+    db_path: &str, size: i64, pref: &str, state: &BlacklistState,
+) -> Value {
+    let expr = display_title_expr(pref);
+    let sql = format!(concat!(
+        "SELECT p.*, f.filename, f.path, f.title_guess, f.deleted_at, {expr} AS display_title, ",
+        "f.season_no, f.episode_no ",
+        "FROM watch_progress p JOIN media_files f ON f.id = p.file_id ",
+        "WHERE p.completed = 0 AND p.position_ms > 0 AND p.dismissed_at IS NULL ",
+        "ORDER BY p.last_played_at DESC LIMIT ?"
+    ), expr = expr);
+    let rows = query_rows(db_path, &sql, &[Value::from(size)]);
+    let keys: Vec<String> = vec!["display_title".into(), "filename".into(), "title_guess".into()];
+    Value::Array(magic_blacklist::filter_rows(&rows, &keys, state))
+}
