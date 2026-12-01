@@ -110,6 +110,26 @@ with tempfile.TemporaryDirectory(prefix="wl-pyd-") as td:
         ru = rs.match_files(title, mj)
         check(f"match_files({title})", {"count": c, "shown": files, "keyword": kw}, dict(ru))
 
+    # items：watchlist 全量 + 本地匹配（两个独立库做相同 seed，忽略各自真实 now 时间戳）
+    def _strip_ts(rows):
+        return [{k: v for k, v in r.items() if k not in ("created_at", "updated_at")} for r in rows]
+
+    with mock.patch.object(config, "DB_PATH", seed_py):
+        py_items = watchlist.items("")
+    rs_items = rs.items(str(seed_rs), "", mj, DEFAULTS)
+    check("items.ok", py_items["ok"], rs_items["ok"])
+    check("items.total", py_items["total"], rs_items["total"])
+    check("items.downloaded", py_items["downloaded"], rs_items["downloaded"])
+    check("items.pending", py_items["pending"], rs_items["pending"])
+    check("items.matched", py_items["matched"], rs_items["matched"])
+    check("items.rows", _strip_ts(py_items["items"]), _strip_ts(rs_items["items"]))
+    # keyword 过滤分支
+    with mock.patch.object(config, "DB_PATH", seed_py):
+        py_kw = watchlist.items("芙莉莲")
+    rs_kw = rs.items(str(seed_rs), "芙莉莲", mj, DEFAULTS)
+    check("items(keyword).total", py_kw["total"], rs_kw["total"])
+    check("items(keyword).rows", _strip_ts(py_kw["items"]), _strip_ts(rs_kw["items"]))
+
 print(f"magic-watchlist .pyd 验证用例总数: {COUNT}")
 print(f"不一致数: {len(MISMATCH)}")
 for label, py, ru in MISMATCH[:15]:

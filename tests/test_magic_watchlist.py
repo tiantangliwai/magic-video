@@ -96,6 +96,36 @@ class MagicWatchlistTests(unittest.TestCase):
             self.assertTrue(r["ok"])
             self.assertEqual(2, r["added"])
 
+    def test_06b_items_align_on_temp_db(self):
+        from app import config, db, blacklist
+        with tempfile.TemporaryDirectory(prefix="wl-items-") as td:
+            p = Path(td) / "l.db"
+            defaults = {str(k): v for k, v in config.DEFAULTS.items()}
+            conn = __import__("sqlite3").connect(str(p))
+            conn.executescript(db.SCHEMA)
+            conn.commit()
+            conn.close()
+            with mock.patch.object(config, "DB_PATH", p):
+                db._INITIALIZED = False
+                db._WAL_READY = None
+                db.init_db()
+                now = db.now()
+                db.execute("INSERT INTO watchlist(title,downloaded,sort_order,source,created_at,updated_at) VALUES ('葬送的芙莉莲',1,1,'manual',?,?)", (now, now))
+                db.execute("INSERT INTO watchlist(title,downloaded,sort_order,source,created_at,updated_at) VALUES ('棺姬嘉依卡',0,2,'manual',?,?)", (now, now))
+                db.execute("INSERT INTO media_files(path,filename,size,title_guess,title_cn,season_no,episode_no) VALUES (?,?,?,?,?,?,?)",
+                           ("D:/a/Frieren.S01E01.mkv", "Frieren.S01E01.mkv", 1000, "Frieren", "葬送的芙莉莲", 1, 1))
+                blacklist._CLAUSE_CACHE.clear()
+                py = self.py.items("")
+                state = blacklist._state()
+                media = self.rust.media_haystacks(str(p), state, defaults)
+            ru = self.rust.items(str(p), "", media, defaults)
+            self.assertTrue(ru["ok"])
+            self.assertEqual(py["total"], ru["total"])
+            self.assertEqual(py["downloaded"], ru["downloaded"])
+            self.assertEqual(py["pending"], ru["pending"])
+            self.assertEqual(py["matched"], ru["matched"])
+            self.assertEqual([i["title"] for i in py["items"]], [i["title"] for i in ru["items"]])
+
 
 class WatchlistSwitchTests(unittest.TestCase):
     def test_07_proxy_reexports(self):
@@ -104,6 +134,41 @@ class WatchlistSwitchTests(unittest.TestCase):
                      "remove", "move", "move_top", "import_text", "match_files",
                      "media_index", "items", "MAX_FILES_PER_ITEM"):
             self.assertTrue(hasattr(proxy, name), f"代理缺少: {name}")
+
+    def test_08_items_uses_rust_when_enabled(self):
+        """Rust 模式下 items 走 Rust：代理注入的 media 来自 Rust media_haystacks。"""
+        import app.watchlist_rs as proxy
+        if not PYD.exists():
+            self.skipTest("magic_watchlist.pyd 未编译")
+        stub = mock.MagicMock()
+        calls = []
+
+        def fake_media(*a, **kw):
+            calls.append("media_haystacks")
+            return []
+
+        def fake_items(*a, **kw):
+            calls.append("items")
+            return {"ok": True, "items": [], "total": 0, "downloaded": 0, "pending": 0, "matched": 0}
+
+        stub.media_haystacks = fake_media
+        stub.items = fake_items
+        from app import blacklist
+        with mock.patch.object(proxy, "_rust", stub), \
+             mock.patch.object(blacklist, "_state", lambda: {"keywords": [], "norm": [], "paths": [], "enabled": False}):
+            r = proxy.items("x")
+        self.assertEqual(["media_haystacks", "items"], calls)
+        self.assertTrue(r["ok"])
+
+    def test_09_items_falls_back_without_pyd(self):
+        """.pyd 缺失时 items 转发 Python 原模块。"""
+        import app.watchlist_rs as proxy
+        py_items = proxy._py.items
+        with mock.patch.object(proxy, "_rust", None), \
+             mock.patch.object(proxy._py, "items", lambda kw="": {"ok": True, "items": [], "total": -1,
+                                                                  "downloaded": 0, "pending": 0, "matched": 0}):
+            r = proxy.items("x")
+        self.assertEqual(-1, r["total"])
 
 
 if __name__ == "__main__":

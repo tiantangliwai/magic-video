@@ -118,7 +118,7 @@ rust/
 - ✅ 阶段 5 第二批（2026-11-30）：真 Win32 封装（单实例互斥体 / 注册表自启 / DWM 标题栏 / 回收站 / PotPlayer 消息 / 窗口嵌入），windows-sys 0.59 编译级验证 + 真机只读验证（PotPlayer 状态读取通过），10 单测全绿；默认不切流（见 §13）
 - ✅ 阶段 6 第一批（2026-11-30）：`magic-bridge` 单通道契约底座（白名单 / 脱敏 / 响应封装），双重 254 条 parity + 8 单测全绿；业务方法执行仍走 Python sidecar，默认不切流（见 §14）
 - ✅ 业务全量 Rust 化 · blacklist（2026-11-30）：`magic-blacklist` 全量复刻，双重 84/58 条 parity + 11 单测；可回滚代理 `MAGIC_RS_BLACKLIST`（见 §15.1）
-- ✅ 业务全量 Rust 化 · watchlist（2026-11-30）：`magic-watchlist` 纯逻辑 + DB CRUD，双重 40/17 条 parity + 7 单测；代理 `MAGIC_RS_WATCHLIST`（见 §15.2）
+- ✅ 业务全量 Rust 化 · watchlist（2026-11-30）：`magic-watchlist` 纯逻辑 + DB CRUD + items，双重 40/25 条 parity + 10 单测；代理 `MAGIC_RS_WATCHLIST`（见 §15.2）
 - ✅ 业务全量 Rust 化 · listimport/backup（2026-11-30）：`magic-io` 8 纯解析函数，双重 58/58 条 parity + 11 单测；代理 `MAGIC_RS_IO`（见 §15.3）
 - ✅ 业务全量 Rust 化 · service（2026-11-30）：`magic-service` Api 11 只读方法（versions/stats/history/watch_stats/calendar/work_meta/episode_review/watched_list/directories/scrape_cache_stats/media_files），双重 36/25 条 parity + 14 单测；代理 `MAGIC_RS_SERVICE`（见 §15.4）
 - ⏳ 阶段 5 真机手测清单（§13，人工执行）+ 阶段 6 Tauri 前端接入 + 阶段 7 + service 后续批次：后续会话按排期推进
@@ -447,13 +447,13 @@ python run_changed_tests.py                    # 项目增量门禁 113/113
 - 纯逻辑：clean_line / parse_sections（分段去重）/ preview / match_files（关键词优先级 + 词序兜底，复用 magic-text 的 query_variants / loose_title_hit）/ items 内存匹配。
 - DB CRUD（magic-db 原语，接收显式 db_path）：import_text / add / set_downloaded / rename / remove / move / move_top / media_haystacks（复用 magic-blacklist 粗筛）。
 
-**可回滚代理**：`app/watchlist_rs.py` —— `MAGIC_RS_WATCHLIST=1` 时纯字符串 + 简单 DB CRUD 走 Rust；match_files/media_index/items 保留 Python（依赖 MediaIndex 派生字段，跨语言传输成本高，内部已复用 textmatch Rust 后端）；.pyd 缺失降级。调用方零改动。
+**可回滚代理**：`app/watchlist_rs.py` —— `MAGIC_RS_WATCHLIST=1` 时纯字符串 + 简单 DB CRUD + `items`（追剧列表全量 + 本地匹配）走 Rust；Python 侧用 Rust 的 `media_haystacks` 构造 media 索引注入，查表/关键词过滤/匹配/统计全在 Rust。match_files/media_index 仍保留 Python（依赖 MediaIndex 懒加载倒排派生字段，内部已复用 textmatch Rust 后端）；.pyd 缺失全部降级。调用方零改动。接上 items 后前端 `get_watchlist` 在 Rust 模式下全链路走 Rust（api.py 无需改动，watchlist 模块已条件绑定）。
 
 **验证全绿**：
 ```bash
 python rust/parity/run_watchlist_parity.py     # Rust CLI vs Python，40 条（DB 用双隔离库）
-python rust/parity/verify_watchlist_pyd.py     # .pyd vs Python，17 条
-python -m unittest tests.test_magic_watchlist -v  # 7 用例（DB 隔离库）
+python rust/parity/verify_watchlist_pyd.py     # .pyd vs Python，25 条（含 items 接线验证）
+python -m unittest tests.test_magic_watchlist -v  # 10 用例（DB 隔离库，含 items 对齐/代理切换/降级）
 python run_changed_tests.py                    # 增量门禁 133/133
 ```
 全程 db_guard 守卫，DB 操作在临时库，绝不碰 `D:/magicvideo/library.db`。
@@ -529,4 +529,4 @@ python run_changed_tests.py                    # 增量门禁 421/421
 ```
 全程单隔离库 + db_guard + 冻结 now，绝不碰 `D:/magicvideo/library.db`。
 
-**剩余批次**：B 类（get_media_files_page / get_media_tree / get_poster_wall / get_watchlist / get_continue_watching）依赖树 / 封面 / 缓存指纹 / MediaIndex 派生字段，传输成本高，留 Python sidecar；C 类真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框）保留 Python sidecar。A 类只读 DB 方法（除写方法 parity 外）已全部覆盖。
+**剩余批次**：B 类（get_media_files_page / get_media_tree / get_poster_wall / get_continue_watching）依赖树 / 封面 / 缓存指纹 / MediaIndex 派生字段，传输成本高，留 Python sidecar；C 类真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框）保留 Python sidecar。A 类只读 DB 方法（除写方法 parity 外）已全部覆盖。

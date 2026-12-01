@@ -4,8 +4,10 @@
 设置 MAGIC_RS_WATCHLIST=1 且 .pyd 存在时：
 - 纯字符串（clean_line / parse_sections / preview）与简单 DB CRUD（add / import_text /
   set_downloaded / rename / remove / move / move_top）走 Rust；
-- match_files / media_index / items 保留 Python（依赖 MediaIndex 类与派生字段，
-  跨语言传输成本高，且内部已复用 textmatch 的 Rust 后端）。
+- match_files / media_index 保留 Python（依赖 MediaIndex 类的懒加载倒排派生字段，
+  内部已复用 textmatch 的 Rust 后端）；
+- items 走 Rust：Python 侧用 Rust 的 media_haystacks 构造 media 索引注入，
+  查表 + 关键词过滤 + 本地匹配 + 统计全在 Rust。
 
 .pyd 缺失或加载失败 → 全部静默降级到 Python 原模块。
 """
@@ -105,6 +107,18 @@ def move_top(item_id) -> dict:
     if _rust is None:
         return _py.move_top(item_id)
     return dict(_rust.move_top(_path(), item_id))
+
+
+def items(keyword: str = "") -> dict:
+    """追剧列表全量 + 本地匹配。Rust 侧查 watchlist + 匹配 + 统计。"""
+    if _rust is None:
+        return _py.items(keyword)
+    # media 索引由 Rust 的 media_haystacks 构造（含黑名单 SQL 粗筛），
+    # 对齐 Python 的 media_index()；blacklist state 取当前设置。
+    from . import blacklist as _bl
+    state = _bl._state()
+    media = _rust.media_haystacks(_path(), state, _defaults())
+    return dict(_rust.items(_path(), keyword, media, _defaults()))
 
 
 BACKEND = _BACKEND
