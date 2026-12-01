@@ -70,6 +70,11 @@ impl Api {
         if let Some(result) = super::io_api::dispatch(&ioctx, name, args) {
             return result;
         }
+        // Everything 快速检索。
+        let ectx = super::everything_api::EverythingCtx::new(&self.data_dir);
+        if let Some(result) = super::everything_api::dispatch(&ectx, name, args) {
+            return result;
+        }
         match name {
             "get_app_info" => self.get_app_info(args),
             "get_settings" => self.get_settings(args),

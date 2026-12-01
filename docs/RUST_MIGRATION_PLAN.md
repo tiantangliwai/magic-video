@@ -637,3 +637,9 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - **坑**：`PRAGMA busy_timeout=...` 不能放进 `transaction_immediate` 的语句列表——rusqlite `execute()` 遇到会返回结果集的 PRAGMA 报 `Execute returned results`；`connect()` 已统一设 busy_timeout，无需重复。
 - **验证**：新脚本 `rust/parity/run_api_io_parity.py` 双隔离库 **11/11**（含 overwrite 清 10 表、自动备份、逐表 inserted/skipped）；旧 parity 不回归（杂项 11/11、导入 8/8、写 14/14、读 16/16）；增量门禁 26/26、Rust 全量无失败。
 - 剩余（任务 57）：在线匹配三方法（`preview_import*` / `import_alias_file` / `rematch_all`）、`get_poster_wall` 卡片聚合、Everything 两方法、字幕/Obsidian/snapshot/导出四件套、`scan_now`/`get_last_scan`（在线+线程）、改名传播（`rename_work`/`update_watched`），以及任务 59 远程服务。
+
+### 16.14 Everything 两方法批次（任务 57 续，完成）
+- 新模块 `magic-app/src/everything_api.rs` 接入 `everything_capabilities` / `everything_search`，三通道（es.exe / HTTP / 媒体库降级）完整复刻；`ureq 3` 走 `Config::builder()`（超时 2s/3s，Basic Auth header）。dispatch 覆盖约 **101** 方法名。
+- **坑**：`hidden` 字段 Python 包装层只在 rows 非空时追加，Rust 无条件加会 parity 失败。
+- **验证**：新脚本 `rust/parity/run_api_everything_parity.py` 双隔离库 **5/5**（capabilities / 空关键词 / 命中 / 未命中 / LIKE 转义；es 与 HTTP 指向不存在路径走 library 降级）；增量门禁 20/20、Rust 全量无失败。
+- 剩余（任务 57）：`get_poster_wall` 卡片墙（按诊断建议分 4 步）、在线匹配三方法、字幕/Obsidian/snapshot/导出四件套、`scan_now`/`get_last_scan`、改名传播两方法，以及任务 59 远程服务。

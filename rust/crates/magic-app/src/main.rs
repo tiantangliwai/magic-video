@@ -5,6 +5,7 @@ mod api;
 mod bridge;
 mod config;
 mod cover_api;
+mod everything_api;
 mod import_api;
 mod io_api;
 mod misc_api;

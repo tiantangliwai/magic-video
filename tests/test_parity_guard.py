@@ -28,6 +28,7 @@ class ParityGuardTests(unittest.TestCase):
             "run_api_import_parity.py",
             "run_api_misc_parity.py",
             "run_api_io_parity.py",
+            "run_api_everything_parity.py",
         ):
             with self.subTest(script=name):
                 text = (PARITY / name).read_text(encoding="utf-8")
@@ -39,7 +40,7 @@ class ParityGuardTests(unittest.TestCase):
                 )
 
     def test_child_processes_also_install_guard(self):
-        for name in ("run_api_write_parity.py", "run_api_import_parity.py", "run_api_misc_parity.py", "run_api_io_parity.py"):
+        for name in ("run_api_write_parity.py", "run_api_import_parity.py", "run_api_misc_parity.py", "run_api_io_parity.py", "run_api_everything_parity.py"):
             with self.subTest(script=name):
                 text = (PARITY / name).read_text(encoding="utf-8")
                 self.assertIn("GUARD_CODE", text)
