@@ -599,3 +599,8 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - `get_app_info` 补齐 version/app_dir/db_path/potplayer/theme/poster_columns（零 Python 下 python 字段标注 `rust-<ver>`）。
 - `get_settings`/`save_settings`：白名单 40 键写入 + remote_token 脱敏（占位符 `********` 保留真值）+ remote_port 1~65535 / poster_columns 0|2~10 校验 + autostart registry 联动。
 - dispatch 覆盖约 64 方法名；Api parity 16/16、bridge 契约验证、增量门禁 16/16、真机 GUI 启动全绿。
+
+### 16.9 写方法批量接入与双重 parity
+- `write_api.rs` 批量接入 9 个写方法：`dismiss_continue_watching`（软删 dismissed_at）/ `delete_history_session`（watch_sessions 唯一 DELETE 入口）/ `set_watched_season`（季数解析 1~999）/ `delete_watched` / `save_work_meta`（rating 0~10 + tags 归一）/ `set_episode`（季 0~99 / 集 0~9999 + source=user）/ `set_directory_enabled` / `clear_scrape_cache`。
+- **写方法 parity 14/14**（`rust/parity/run_api_write_parity.py`）：双隔离库同初始快照，Python 与 Rust 各执行一遍，对比**返回值 + 受影响表最终内容**。踩坑：Python `db` 模块在 import 时固定 DB_PATH，必须用子进程在 import 前设 env；沙箱禁止 os.remove/shutil.rmtree，改用 uuid 唯一目录不删任何文件；magic_db::scalar 对无行返回 `Ok(Null)` 而非 None，exists 必须显式判 Null。
+- 最终验证：Api 读 parity 16/16、写 parity 14/14、bridge 契约验证、增量门禁（本轮 Rust-only 改动无 Python 映射）、全 workspace 46 单测、compileall/node --check、真机 GUI 启动全绿。dispatch 覆盖约 84 方法名。

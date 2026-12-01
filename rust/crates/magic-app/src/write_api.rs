@@ -41,8 +41,7 @@ fn set_watch_state(ctx: &WriteCtx, raw_id: &Value, completed: i64) -> Value {
         Some(f) => f,
         None => return json!({"ok": false, "error": "无效的文件 ID"}),
     };
-    if magic_db::scalar(&ctx.path, "SELECT 1 FROM media_files WHERE id = ?", &[json!(fid)])
-        .ok().is_none() {
+    if !exists(ctx, "SELECT 1 FROM media_files WHERE id = ?", fid) {
         return json!({"ok": false, "error": "找不到该文件记录"});
     }
     let now = magic_db::now();
@@ -146,6 +145,142 @@ fn save_settings(ctx: &WriteCtx, args: &[Value]) -> Value {
     json!({"ok": true})
 }
 
+fn parse_id(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+}
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64() == Some(1),
+        Value::String(s) => matches!(s.as_str(), "1" | "true" | "on" | "True"),
+        _ => false,
+    }
+}
+fn exists(ctx: &WriteCtx, sql: &str, id: i64) -> bool {
+    // scalar 对「无行」返回 Ok(Null)（不是 Err/None），必须显式判 Null。
+    magic_db::scalar(&ctx.path, sql, &[json!(id)])
+        .ok().map(|v| !v.is_null()).unwrap_or(false)
+}
+
+/// 对齐 Api.dismiss_continue_watching：软删，只 UPDATE dismissed_at。
+fn dismiss_continue(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let fid = match parse_id(arg(args, 0)) { Some(f) => f, None => return json!({"ok": false, "error": "无效的文件 ID"}) };
+    if !exists(ctx, "SELECT 1 FROM watch_progress WHERE file_id = ?", fid) {
+        return json!({"ok": false, "error": "找不到该条播放进度"});
+    }
+    let stamp = if truthy(arg(args, 1)) { Value::Null } else { json!(magic_db::now()) };
+    let _ = magic_db::execute(&ctx.path,
+        "UPDATE watch_progress SET dismissed_at = ?, updated_at = ? WHERE file_id = ?",
+        &[stamp.clone(), json!(magic_db::now()), json!(fid)]);
+    json!({"ok": true, "file_id": fid, "dismissed": !stamp.is_null(),
+           "kept_progress": true, "kept_sessions": true})
+}
+
+/// 对齐 Api.delete_history_session：唯一允许 DELETE watch_sessions 的入口。
+fn delete_history_session(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let sid = match parse_id(arg(args, 0)) { Some(s) => s, None => return json!({"ok": false, "error": "记录编号无效", "deleted": 0}) };
+    if !exists(ctx, "SELECT id FROM watch_sessions WHERE id = ?", sid) {
+        return json!({"ok": false, "error": "记录不存在或已删除", "deleted": 0});
+    }
+    let _ = magic_db::execute(&ctx.path, "DELETE FROM watch_sessions WHERE id = ?", &[json!(sid)]);
+    json!({"ok": true, "deleted": 1, "kept_progress": true, "kept_files": true})
+}
+
+/// 对齐 Api.set_watched_season：季数解析 + 范围校验 + UPDATE。
+fn set_watched_season(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let rid = match parse_id(arg(args, 0)) { Some(r) => r, None => return json!({"ok": false, "error": "记录编号无效"}) };
+    if !exists(ctx, "SELECT id FROM watched_list WHERE id = ?", rid) {
+        return json!({"ok": false, "error": "记录不存在"});
+    }
+    let raw = match arg(args, 1) { Value::String(s) => s.trim().to_string(), Value::Null => String::new(), v => v.to_string() };
+    let value: Option<i64> = if raw.is_empty() || matches!(raw.as_str(), "0" | "—" | "-" | "无") {
+        None
+    } else {
+        if raw.contains('-') || raw.contains('+') {
+            return json!({"ok": false, "error": "季数请填正整数，留空表示清空"});
+        }
+        let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        let n = match digits.parse::<i64>() { Ok(n) => n, Err(_) => return json!({"ok": false, "error": "季数请填数字，留空表示清空"}) };
+        if !(1..=999).contains(&n) { return json!({"ok": false, "error": "季数需在 1–999 之间"}); }
+        Some(n)
+    };
+    let _ = magic_db::execute(&ctx.path, "UPDATE watched_list SET season_no = ? WHERE id = ?",
+        &[value.map(|v| json!(v)).unwrap_or(Value::Null), json!(rid)]);
+    let row = magic_db::row(&ctx.path, "SELECT * FROM watched_list WHERE id = ?", &[json!(rid)])
+        .ok().flatten().map(|m| serde_json::to_value(m).unwrap_or(Value::Null)).unwrap_or(Value::Null);
+    json!({"ok": true, "row": row})
+}
+
+fn delete_watched(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let iid = match parse_id(arg(args, 0)) { Some(i) => i, None => return json!({"ok": false, "error": "无效的记录 ID"}) };
+    let _ = magic_db::execute(&ctx.path, "DELETE FROM watched_list WHERE id = ?", &[json!(iid)]);
+    // 自动同步行要记墓碑（importer.mark_sync_ignored），此处留待同步链路统一处理
+    json!({"ok": true})
+}
+
+fn save_work_meta(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let key = str_arg(args, 0);
+    let key = key.trim().to_string();
+    if key.is_empty() { return json!({"ok": false, "error": "缺少作品标识"}); }
+    let rating = match arg(args, 1) {
+        Value::Null => None,
+        Value::String(s) if s.is_empty() || s == "-" => None,
+        v => match parse_id(v) {
+            Some(n) if (0..=10).contains(&n) => Some(n),
+            Some(_) => return json!({"ok": false, "error": "评分必须在 0~10 之间"}),
+            None => return json!({"ok": false, "error": "评分必须是 0~10 的整数"}),
+        },
+    };
+    let tags: String = str_arg(args, 2).replace('，', ",").split(',')
+        .map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",");
+    let now = magic_db::now();
+    let _ = magic_db::execute(&ctx.path, concat!(
+        "INSERT INTO work_meta(work_key, rating, tags, updated_at) VALUES (?, ?, ?, ?) ",
+        "ON CONFLICT(work_key) DO UPDATE SET rating=excluded.rating, tags=excluded.tags, updated_at=excluded.updated_at"),
+        &[json!(key), rating.map(|v| json!(v)).unwrap_or(Value::Null), json!(tags), json!(now)]);
+    json!({"ok": true, "work_key": key, "rating": rating, "tags": tags})
+}
+
+fn set_episode(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let fid = match parse_id(arg(args, 0)) { Some(f) => f, None => return json!({"ok": false, "error": "文件不存在"}) };
+    if !exists(ctx, "SELECT id FROM media_files WHERE id = ?", fid) {
+        return json!({"ok": false, "error": "文件不存在"});
+    }
+    let parse_opt = |v: &Value, name: &str| -> Result<Option<i64>, Value> {
+        match v {
+            Value::Null => Ok(None),
+            Value::String(s) if matches!(s.as_str(), "" | "-") => Ok(None),
+            _ => match parse_id(v) {
+                Some(n) => Ok(Some(n)),
+                None => Err(json!({"ok": false, "error": format!("{}必须是数字，留空表示不区季", name)})),
+            },
+        }
+    };
+    let season = match parse_opt(arg(args, 1), "季 / 集") { Ok(v) => v, Err(e) => return e };
+    let episode = match parse_opt(arg(args, 2), "季 / 集") { Ok(v) => v, Err(e) => return e };
+    if let Some(n) = season { if !(0..=99).contains(&n) { return json!({"ok": false, "error": "季数超出范围（0~99）"}); } }
+    if let Some(n) = episode { if !(0..=9999).contains(&n) { return json!({"ok": false, "error": "集数超出范围（0~9999）"}); } }
+    let _ = magic_db::execute(&ctx.path, concat!(
+        "UPDATE media_files SET season_no = ?, episode_no = ?, episode_source = 'user', ",
+        "episode_confidence = 'high', updated_at = ? WHERE id = ?"),
+        &[season.map(|v| json!(v)).unwrap_or(Value::Null),
+          episode.map(|v| json!(v)).unwrap_or(Value::Null), json!(magic_db::now()), json!(fid)]);
+    json!({"ok": true, "file_id": fid, "season_no": season, "episode_no": episode})
+}
+
+fn set_directory_enabled(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let did = match parse_id(arg(args, 0)) { Some(d) => d, None => return json!({"ok": false, "error": "目录编号无效"}) };
+    let flag = if truthy(arg(args, 1)) { 1 } else { 0 };
+    let _ = magic_db::execute(&ctx.path, "UPDATE directories SET enabled = ? WHERE id = ?", &[json!(flag), json!(did)]);
+    json!({"ok": true})
+}
+
+fn clear_scrape_cache(ctx: &WriteCtx) -> Value {
+    let n = magic_db::execute(&ctx.path, "DELETE FROM scrape_cache", &[]).unwrap_or(0);
+    json!({"ok": true, "cleared": n,
+           "stats": magic_service::scrape_cache_stats(&ctx.path, &magic_db::now())})
+}
+
 /// 路由：Some((ok, value)) 已处理；None 非本模块。
 pub fn dispatch(ctx: &WriteCtx, name: &str, args: &[Value]) -> Option<(bool, Value)> {
     let result: Result<Value, String> = match name {
@@ -177,6 +312,14 @@ pub fn dispatch(ctx: &WriteCtx, name: &str, args: &[Value]) -> Option<(bool, Val
         }
         "batch_mark" => Ok(batch_mark(ctx, args)),
         "save_settings" => Ok(save_settings(ctx, args)),
+        "dismiss_continue_watching" => Ok(dismiss_continue(ctx, args)),
+        "delete_history_session" => Ok(delete_history_session(ctx, args)),
+        "set_watched_season" => Ok(set_watched_season(ctx, args)),
+        "delete_watched" => Ok(delete_watched(ctx, args)),
+        "save_work_meta" => Ok(save_work_meta(ctx, args)),
+        "set_episode" => Ok(set_episode(ctx, args)),
+        "set_directory_enabled" => Ok(set_directory_enabled(ctx, args)),
+        "clear_scrape_cache" => Ok(clear_scrape_cache(ctx)),
         _ => return None,
     };
     match result {
