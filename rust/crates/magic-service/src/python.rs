@@ -158,6 +158,33 @@ fn get_continue_watching_rows_py(
     to_py(py, &crate::get_continue_watching_rows(text(db_path), size, text(pref), &state_from(state)?))
 }
 
+#[pyfunction(name = "media_files_page_rows")]
+#[pyo3(signature = (db_path, options, pref, state, page, size, covered_ids = None))]
+fn media_files_page_rows_py(
+    py: Python<'_>,
+    db_path: Option<&str>,
+    options: &Bound<'_, PyAny>,
+    pref: Option<&str>,
+    state: &Bound<'_, PyAny>,
+    page: i64,
+    size: i64,
+    covered_ids: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PyObject> {
+    let options_v = as_value(options)?;
+    let covered: Option<Vec<i64>> = match covered_ids {
+        Some(v) => {
+            let arr = as_value(v)?;
+            Some(arr.as_array().cloned().unwrap_or_default()
+                .iter().filter_map(|x| x.as_i64()).collect())
+        }
+        None => None,
+    };
+    to_py(py, &crate::media_files_page_rows(
+        text(db_path), &options_v, text(pref), &state_from(state)?,
+        page, size, covered.as_deref(),
+    ))
+}
+
 #[pymodule]
 fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_versions_py, m)?)?;
@@ -173,5 +200,6 @@ fn magic_service(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_media_files_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_completed_py, m)?)?;
     m.add_function(wrap_pyfunction!(get_continue_watching_rows_py, m)?)?;
+    m.add_function(wrap_pyfunction!(media_files_page_rows_py, m)?)?;
     Ok(())
 }

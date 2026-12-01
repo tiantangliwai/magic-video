@@ -194,6 +194,53 @@ for size in [50, 1, 0]:
     check(f"get_continue_watching_rows({size})", _cw_py_rows(CONTINUE_SQL, (size,)),
           rs.get_continue_watching_rows(DB, size, "cn", state))
 
+# media_files_page_rows：下沉部分对照（与 run_service_parity.py 同法）
+def _page_py(options, page, size):
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        opt = options or {}
+        where, params = api_mod.Api._media_filters(opt)
+        ban_sql, ban_params = blacklist.sql_clause("f")
+        sql_all = "SELECT COUNT(*) FROM media_files f" + (f" WHERE {ban_sql}" if ban_sql else "")
+        total_all = int(db.scalar(sql_all, tuple(ban_params)) or 0)
+        total_before = int(db.scalar(
+            "SELECT COUNT(*) FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id WHERE " + where,
+            tuple(params),
+        ) or 0)
+        order = api_mod._MEDIA_SORTS.get(
+            str(opt.get("sort") or "newest").strip().lower(), api_mod._MEDIA_SORTS["newest"])
+        sql = (
+            f"SELECT f.*, {api_mod._display_title_expr()} AS display_title, "
+            "p.position_ms, p.percent, p.completed, p.last_played_at "
+            "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id "
+            f"WHERE {where} ORDER BY {order}"
+        )
+        qp = list(params)
+        if size > 0:
+            sql += " LIMIT ? OFFSET ?"
+            qp.extend([size, (page - 1) * size])
+        rows = db.rows(sql, tuple(qp))
+        kept = blacklist.filter_rows(rows)
+        dropped = len(rows) - len(kept)
+        if size > 0:
+            total = max(0, total_before - dropped)
+            pages = max(1, (total + size - 1) // size)
+            offset = (page - 1) * size
+            first = offset + 1 if offset < total else 0
+            last = min(offset + size, total) if first else 0
+        else:
+            total, pages, first, last = total_before, 1, (1 if total_before else 0), total_before
+        return {"rows": kept, "total": total, "total_all": total_all,
+                "page": page, "page_size": size, "pages": pages, "from": first, "to": last}
+
+for options, page, size in [
+    ({}, 1, 200), ({"keyword": "芙莉莲"}, 1, 200), ({"match_state": "progress"}, 1, 200),
+    ({"sort": "name"}, 1, 200), ({}, 2, 2), ({}, 1, 0),
+]:
+    py = _page_py(options, page, size)
+    check(f"media_files_page_rows({options},{page},{size})", py,
+          rs.media_files_page_rows(DB, options, "cn", state, page, size, None))
+
 from app import scanner, metadata
 with mock.patch.object(config, "DB_PATH", DB):
     check("get_directories()", scanner.list_directories(), rs.get_directories(DB))

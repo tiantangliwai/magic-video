@@ -268,6 +268,61 @@ for size in [50, 1, 2, 0]:
     rs = run_cli({**COMMON, "op": "get_continue_watching_rows", "size": size})
     check(f"get_continue_watching_rows({size})", py, rs)
 
+# media_files_page_rows：下沉部分（_media_filters + 主体 SELECT + blacklist 过滤 + 分页元数据）。
+# 缓存 / _attach_versions / 树 / 封面解析留 Python；封面筛选通过 covered_ids 注入，此处测 None 分支。
+def _page_py(options, page, size):
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        opt = options or {}
+        where, params = api_mod.Api._media_filters(opt)
+        # total_all：只按黑名单口径（复刻 get_media_files_page 1410-1413）
+        ban_sql, ban_params = blacklist.sql_clause("f")
+        sql_all = "SELECT COUNT(*) FROM media_files f" + (f" WHERE {ban_sql}" if ban_sql else "")
+        total_all = int(db.scalar(sql_all, tuple(ban_params)) or 0)
+        # total（过滤前）
+        total_before = int(db.scalar(
+            "SELECT COUNT(*) FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id WHERE " + where,
+            tuple(params),
+        ) or 0)
+        order = api_mod._MEDIA_SORTS.get(
+            str(opt.get("sort") or "newest").strip().lower(), api_mod._MEDIA_SORTS["newest"])
+        sql = (
+            f"SELECT f.*, {api_mod._display_title_expr()} AS display_title, "
+            "p.position_ms, p.percent, p.completed, p.last_played_at "
+            "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id "
+            f"WHERE {where} ORDER BY {order}"
+        )
+        qp = list(params)
+        if size > 0:
+            sql += " LIMIT ? OFFSET ?"
+            qp.extend([size, (page - 1) * size])
+        rows = db.rows(sql, tuple(qp))
+        kept = blacklist.filter_rows(rows)
+        dropped = len(rows) - len(kept)
+        if size > 0:
+            total = max(0, total_before - dropped)
+            pages = max(1, (total + size - 1) // size)
+            offset = (page - 1) * size
+            first = offset + 1 if offset < total else 0
+            last = min(offset + size, total) if first else 0
+        else:
+            total, pages, first, last = total_before, 1, (1 if total_before else 0), total_before
+        return {"rows": kept, "total": total, "total_all": total_all,
+                "page": page, "page_size": size, "pages": pages, "from": first, "to": last}
+
+for options, page, size in [
+    ({}, 1, 200), ({"keyword": "芙莉莲"}, 1, 200), ({"keyword": "mkv"}, 1, 2),
+    ({"match_state": "matched"}, 1, 200), ({"match_state": "unmatched"}, 1, 200),
+    ({"match_state": "progress"}, 1, 200), ({"sort": "name"}, 1, 200),
+    ({"sort": "cn"}, 1, 3), ({"sort": "progress"}, 1, 200), ({"sort": "size"}, 1, 200),
+    ({"directory_id": 1}, 1, 200), ({"keyword": "%"}, 1, 200),
+    ({}, 2, 2), ({}, 1, 0), ({"keyword": "_"}, 1, 200),
+]:
+    py = _page_py(options, page, size)
+    rs = run_cli({**COMMON, "op": "media_files_page_rows", "options": options,
+                  "page": page, "size": size})
+    check(f"media_files_page_rows({options},{page},{size})", py, rs)
+
 # get_directories（走 scanner.list_directories → db.rows）
 from app import scanner
 with mock.patch.object(config, "DB_PATH", DB):

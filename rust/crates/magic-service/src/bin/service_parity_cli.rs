@@ -56,6 +56,16 @@ fn run_op(v: &Value) -> Value {
         "get_continue_watching_rows" => magic_service::get_continue_watching_rows(
             &db, arg_i64(v, "size", 50), &pref, &state,
         ),
+        "media_files_page_rows" => {
+            let options = v.get("options").cloned().unwrap_or_else(|| json!({}));
+            let covered = v.get("covered_ids").and_then(Value::as_array).map(|a| {
+                a.iter().filter_map(Value::as_i64).collect::<Vec<_>>()
+            });
+            magic_service::media_files_page_rows(
+                &db, &options, &pref, &state,
+                arg_i64(v, "page", 1), arg_i64(v, "size", 200), covered.as_deref(),
+            )
+        }
         other => json!({"error": format!("unknown op: {}", other)}),
     }
 }

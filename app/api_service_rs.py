@@ -6,6 +6,8 @@
 - get_media_files
 - get_completed / get_continue_watching（主体 SQL + blacklist 过滤走 Rust，
   树依赖的 _attach_work_titles / _completed_followups 仍走 Python）
+- get_media_files_page（_media_filters + 主体 SQL + blacklist + 分页元数据走 Rust；
+  缓存 / _attach_versions / 树 / 封面解析仍走 Python）
 
 默认（未设 MAGIC_RS_SERVICE）调用 ``patch`` 是个 no-op，生产零影响。
 设置 MAGIC_RS_SERVICE=1 且 magic_service.pyd 存在时才替换；.pyd 缺失自动降级。
@@ -21,12 +23,13 @@ from . import blacklist, config, db
 
 _rust = None
 _PATCHED = False
+_ORIGINAL = {}  # 保存被 patch 的 Python 原方法，供封面筛选等复杂分支降级
 
 if os.environ.get("MAGIC_RS_SERVICE") == "1":
     try:
         from . import magic_service as _candidate
 
-        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "get_completed"):
+        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "media_files_page_rows"):
             _rust = _candidate
     except (ImportError, OSError):
         _rust = None
@@ -122,6 +125,36 @@ def patch(api_cls) -> None:
         rows.sort(key=lambda r: str(r.get("last_played_at") or ""), reverse=True)
         return self._attach_work_titles(rows[:size])
 
+    def get_media_files_page(self, options=None):
+        from . import api as api_mod
+        opt = options or {}
+        # 缓存键用原始 opt（未归一化）——必须在解析 page/size 之前取
+        import json as _json
+        cache_key = ("files", _json.dumps(opt, sort_keys=True, ensure_ascii=False), api_mod._db_signature())
+        cached = api_mod._cache_get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            page = max(1, int(opt.get("page") or 1))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            size = int(opt.get("page_size", 200))
+        except (TypeError, ValueError):
+            size = 200
+        # 封面筛选（with_cover/no_cover）依赖树 + 封面解析 IO，收益低，降级 Python 原路径
+        if str(opt.get("match_state") or "").strip().lower() in ("with_cover", "no_cover"):
+            return _ORIGINAL.get("get_media_files_page")(self, options)
+        result = dict(_rust.media_files_page_rows(
+            _path(), opt, str(db.get_setting("title_lang_pref", "cn") or "cn"),
+            _state(), page, size, None,
+        ))
+        api_mod._attach_versions(result["rows"])
+        result["ok"] = True
+        result["matched"] = self._matched_count()
+        result["directories"] = self._directory_options()
+        return api_mod._cache_put(cache_key, result)
+
     for name, fn in [
         ("get_versions", get_versions),
         ("get_stats", get_stats),
@@ -136,5 +169,7 @@ def patch(api_cls) -> None:
         ("get_media_files", get_media_files),
         ("get_completed", get_completed),
         ("get_continue_watching", get_continue_watching),
+        ("get_media_files_page", get_media_files_page),
     ]:
+        _ORIGINAL[name] = getattr(api_cls, name, None)
         setattr(api_cls, name, fn)

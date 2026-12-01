@@ -25,7 +25,7 @@ PYD = ROOT / "app" / "magic_service.pyd"
 
 REQUIRED = ["get_versions", "get_stats", "get_history", "get_watch_stats", "get_watch_calendar",
             "get_work_meta", "get_episode_review", "get_watched_list", "get_directories", "scrape_cache_stats",
-            "get_media_files", "get_completed", "get_continue_watching_rows"]
+            "get_media_files", "get_completed", "get_continue_watching_rows", "media_files_page_rows"]
 FROZEN_NOW = "2026-11-30 14:35:10"
 FROZEN_DT = dt.datetime(2026, 11, 30, 14, 35, 10)
 
@@ -272,6 +272,51 @@ class MagicServiceTests(unittest.TestCase):
             rs = self.rust.get_continue_watching_rows(self.db_path, size, "cn", self.state)
             self.assertEqual(_norm(py), _norm(rs))
 
+    def test_17_media_files_page_rows_align(self):
+        """media_files_page 下沉部分：_media_filters + 主体 SQL + blacklist + 分页元数据。"""
+        from app import config, db, blacklist, api as api_mod
+        for options, page, size in [
+            ({}, 1, 200), ({"keyword": "芙莉莲"}, 1, 200),
+            ({"match_state": "matched"}, 1, 200), ({"sort": "name"}, 1, 3),
+            ({}, 1, 0), ({}, 2, 2),
+        ]:
+            with mock.patch.object(config, "DB_PATH", self.db_path):
+                blacklist._CLAUSE_CACHE.clear()
+                opt = options or {}
+                where, params = api_mod.Api._media_filters(opt)
+                ban_sql, ban_params = blacklist.sql_clause("f")
+                total_all = int(db.scalar(
+                    "SELECT COUNT(*) FROM media_files f" + (f" WHERE {ban_sql}" if ban_sql else ""),
+                    tuple(ban_params)) or 0)
+                total_before = int(db.scalar(
+                    "SELECT COUNT(*) FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id WHERE " + where,
+                    tuple(params)) or 0)
+                order = api_mod._MEDIA_SORTS.get(
+                    str(opt.get("sort") or "newest").strip().lower(), api_mod._MEDIA_SORTS["newest"])
+                sql = (f"SELECT f.*, {api_mod._display_title_expr()} AS display_title, "
+                       "p.position_ms, p.percent, p.completed, p.last_played_at "
+                       "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id "
+                       f"WHERE {where} ORDER BY {order}")
+                qp = list(params)
+                if size > 0:
+                    sql += " LIMIT ? OFFSET ?"
+                    qp.extend([size, (page - 1) * size])
+                rows = db.rows(sql, tuple(qp))
+                kept = blacklist.filter_rows(rows)
+                dropped = len(rows) - len(kept)
+                if size > 0:
+                    total = max(0, total_before - dropped)
+                    pages = max(1, (total + size - 1) // size)
+                    offset = (page - 1) * size
+                    first = offset + 1 if offset < total else 0
+                    last = min(offset + size, total) if first else 0
+                else:
+                    total, pages, first, last = total_before, 1, (1 if total_before else 0), total_before
+                py = {"rows": kept, "total": total, "total_all": total_all,
+                      "page": page, "page_size": size, "pages": pages, "from": first, "to": last}
+            rs = self.rust.media_files_page_rows(self.db_path, options, "cn", self.state, page, size, None)
+            self.assertEqual(_norm(py), _norm(rs))
+
 
 class MagicServiceSwitchTests(unittest.TestCase):
     """切换层：默认纯 Python、启用 Rust patch。"""
@@ -351,3 +396,54 @@ class MagicServiceSwitchTests(unittest.TestCase):
         finally:
             mod._rust = orig_rust
             mod._PATCHED = orig_patched
+
+    def test_10_page_wrapper_e2e_matches_python(self):
+        """get_media_files_page 完整返回（Rust 代理）== Python 原版（同一隔离库）。"""
+        import app.api_service_rs as mod
+        from app import config, db, blacklist, api as api_mod
+        if not PYD.exists():
+            self.skipTest("magic_service.pyd 未编译")
+        # 显式加载 .pyd 作为 wrapper 后端（与 MAGIC_RS_SERVICE 环境变量无关），
+        # 在 FakeApi 上 patch，避免污染全局 Api；调用期内 _rust 必须保持为 loaded。
+        loaded = _load_rust()
+        orig = api_mod.Api.get_media_files_page  # 未 patch 的 Python 原版
+
+        class FakeApi(api_mod.Api):
+            def __init__(self):
+                pass  # 绕过 __init__ 的 DB/词典副作用
+
+        with mock.patch.object(mod, "_rust", loaded):
+            mod._PATCHED = False
+            mod.patch(FakeApi)
+            self._page_e2e_body(FakeApi, orig, api_mod, config, db, blacklist)
+
+    def _page_e2e_body(self, FakeApi, orig, api_mod, config, db, blacklist):
+        with tempfile.TemporaryDirectory(prefix="page-e2e-") as td:
+            p = str(Path(td) / "t.db")
+            conn = sqlite3.connect(p)
+            conn.executescript(db.SCHEMA)
+            for key, val in [("title_lang_pref", "cn"), ("blacklist_enabled", "1"),
+                             ("video_blacklist", "里番, ipx")]:
+                conn.execute("INSERT INTO settings(key,value,updated_at) VALUES (?,?,?)", (key, val, FROZEN_NOW))
+            for mid, fn, guess, cn in [(1, "a.mkv", "葬送的芙莉莲", "葬送的芙莉莲"),
+                                       (2, "b.mkv", "BDrip X264", "BDrip X264")]:
+                conn.execute("INSERT INTO media_files(id,filename,title_guess,title_cn,size,path) VALUES (?,?,?,?,?,?)",
+                             (mid, fn, guess, cn, 1000, f"/media/{fn}"))
+            conn.execute("INSERT INTO watch_progress(file_id,position_ms,completed,percent,last_played_at) "
+                         "VALUES (1,300000,0,20,'2026-11-30 10:00:00')")
+            conn.commit()
+            conn.close()
+            with mock.patch.object(config, "DB_PATH", p), mock.patch.object(db, "write_count", lambda: 0):
+                db._INITIALIZED = False
+                db._WAL_READY = None
+                api_mod._MEDIA_CACHE.clear()
+                blacklist._CLAUSE_CACHE.clear()
+                a = FakeApi.__new__(FakeApi)
+                for options in [{}, {"keyword": "芙莉莲"}, {"match_state": "progress"}, {"sort": "name"}]:
+                    api_mod._MEDIA_CACHE.clear()
+                    blacklist._CLAUSE_CACHE.clear()
+                    py = orig(a, options)
+                    api_mod._MEDIA_CACHE.clear()
+                    blacklist._CLAUSE_CACHE.clear()
+                    rs = a.get_media_files_page(options)
+                    self.assertEqual(_norm(py), _norm(rs), f"options={options}")

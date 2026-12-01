@@ -721,3 +721,156 @@ pub fn get_continue_watching_rows(
     let keys: Vec<String> = vec!["display_title".into(), "filename".into(), "title_guess".into()];
     Value::Array(magic_blacklist::filter_rows(&rows, &keys, state))
 }
+
+// ============================================================================
+// media_files_page_rows —— 媒体库分页主体行 + 计数元数据
+// ============================================================================
+// 复刻 api.py::_media_filters + get_media_files_page 的「主体 SELECT + blacklist
+// 精确过滤 + 分页元数据」。缓存 / _attach_versions / 树 / 封面解析留 Python 代理层。
+// with_cover/no_cover 的封面解析结果通过 covered_ids 注入（None=未启用该筛选）。
+
+fn media_sort_expr(sort: &str) -> &'static str {
+    match sort.trim().to_lowercase().as_str() {
+        "name" => "f.filename COLLATE NOCASE ASC",
+        "cn" => "COALESCE(f.title_cn, f.title_guess, f.filename) COLLATE NOCASE ASC",
+        "size" => "COALESCE(f.size, 0) DESC, f.id DESC",
+        "progress" => "COALESCE(p.percent, 0) DESC, f.id DESC",
+        _ => "f.id DESC", // newest 及未知键回退
+    }
+}
+
+/// 复刻 `_media_filters`：返回 (where, params)。ban 条件在此加入。
+/// covered_ids: None = 未启用封面筛选；Some(v) = 筛选结果（with_cover/no_cover）。
+fn media_filters(
+    options: &Value, pref: &str, state: &BlacklistState, covered_ids: Option<&[i64]>,
+) -> (String, Vec<Value>) {
+    let get_str = |k: &str| -> String {
+        options.get(k).map(|v| py_str(Some(v)).trim().to_string()).unwrap_or_default()
+    };
+    let keyword = get_str("keyword");
+    let escaped = keyword.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let like = format!("%{}%", escaped);
+
+    let directory_id = int_or(options.get("directory_id"), 0);
+    let match_state = get_str("match_state").to_lowercase();
+
+    let mut conditions: Vec<String> = vec!["1=1".into()];
+    let mut params: Vec<Value> = Vec::new();
+    if !keyword.is_empty() {
+        conditions.push(concat!(
+            "(f.filename LIKE ? ESCAPE '\\' OR COALESCE(f.title_guess,'') LIKE ? ESCAPE '\\' ",
+            "OR COALESCE(f.title_cn,'') LIKE ? ESCAPE '\\' ",
+            "OR COALESCE(f.custom_title,'') LIKE ? ESCAPE '\\' ",
+            "OR COALESCE(f.title_raw,'') LIKE ? ESCAPE '\\' ",
+            "OR COALESCE(f.path,'') LIKE ? ESCAPE '\\')"
+        ).into());
+        for _ in 0..6 {
+            params.push(Value::String(like.clone()));
+        }
+    }
+    if directory_id > 0 {
+        conditions.push("f.dir_id = ?".into());
+        params.push(Value::from(directory_id));
+    }
+    match match_state.as_str() {
+        "matched" => conditions.push("f.title_cn IS NOT NULL AND f.title_cn <> ''".into()),
+        "unmatched" => conditions.push("COALESCE(f.title_cn,'') = ''".into()),
+        "progress" => conditions.push("COALESCE(p.position_ms, 0) > 0".into()),
+        _ => {}
+    }
+    // 黑名单：SQL 粗筛（参数顺序在封面之前）
+    let (ban_sql, ban_params) = magic_blacklist::sql_clause("f", state);
+    if !ban_sql.is_empty() {
+        conditions.push(ban_sql);
+        for x in ban_params {
+            params.push(Value::String(x));
+        }
+    }
+    // 封面筛选：covered_ids 由 Python 侧解析后注入
+    if match_state == "with_cover" || match_state == "no_cover" {
+        if let Some(covered) = covered_ids {
+            if !covered.is_empty() {
+                let marks = vec!["?"; covered.len()].join(",");
+                let op = if match_state == "with_cover" { "IN" } else { "NOT IN" };
+                conditions.push(format!("f.id {} ({})", op, marks));
+                let mut sorted = covered.to_vec();
+                sorted.sort();
+                for id in sorted {
+                    params.push(Value::from(id));
+                }
+            } else if match_state == "with_cover" {
+                conditions.push("0=1".into());
+            }
+        }
+    }
+    let _ = pref; // display_title_expr 在主体 SELECT 处用
+    (conditions.join(" AND "), params)
+}
+
+/// `get_media_files_page` 的主体行 + 分页元数据。
+/// 返回 {rows, total, total_all, page, page_size, pages, from, to}。
+pub fn media_files_page_rows(
+    db_path: &str,
+    options: &Value,
+    pref: &str,
+    state: &BlacklistState,
+    page: i64,
+    size: i64,
+    covered_ids: Option<&[i64]>,
+) -> Value {
+    // total_all：只按黑名单口径（Python 1410-1413 单独查，与 where 不同）
+    let (ban_sql, ban_params) = magic_blacklist::sql_clause("f", state);
+    let mut sql_all = String::from("SELECT COUNT(*) FROM media_files f");
+    let mut p_all: Vec<Value> = Vec::new();
+    if !ban_sql.is_empty() {
+        sql_all.push_str(" WHERE ");
+        sql_all.push_str(&ban_sql);
+        p_all = ban_params.into_iter().map(Value::String).collect();
+    }
+    let total_all = query_row(db_path, &sql_all, &p_all)
+        .and_then(|r| r.get("COUNT(*)").cloned())
+        .map(|v| int_or(Some(&v), 0))
+        .unwrap_or(0);
+
+    let (where_sql, params) = media_filters(options, pref, state, covered_ids);
+    let total_before = query_row(
+        db_path,
+        &format!("SELECT COUNT(*) FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id WHERE {}", where_sql),
+        &params,
+    ).and_then(|r| r.get("COUNT(*)").cloned()).map(|v| int_or(Some(&v), 0)).unwrap_or(0);
+
+    let sort = options.get("sort").map(|v| py_str(Some(v))).unwrap_or_default();
+    let expr = display_title_expr(pref);
+    let mut sql = format!(concat!(
+        "SELECT f.*, {expr} AS display_title, ",
+        "p.position_ms, p.percent, p.completed, p.last_played_at ",
+        "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id ",
+        "WHERE {where_sql} ORDER BY {order}"
+    ), expr = expr, where_sql = where_sql, order = media_sort_expr(&sort));
+    let mut qp = params.clone();
+    if size > 0 {
+        sql.push_str(" LIMIT ? OFFSET ?");
+        qp.push(Value::from(size));
+        qp.push(Value::from((page - 1) * size));
+    }
+    let rows = query_rows(db_path, &sql, &qp);
+    // blacklist 精确过滤（完整默认键），dropped 只扣当前页
+    let kept = magic_blacklist::filter_rows(&rows, &magic_blacklist::filter_default_keys(), state);
+    let dropped = rows.len() as i64 - kept.len() as i64;
+
+    let (total, pages, first, last) = if size > 0 {
+        let total = (total_before - dropped).max(0);
+        let pages = ((total + size - 1) / size).max(1);
+        let offset = (page - 1) * size;
+        let f = if offset < total { offset + 1 } else { 0 };
+        let l = if f > 0 { (offset + size).min(total) } else { 0 };
+        (total, pages, f, l)
+    } else {
+        (total_before, 1, if total_before > 0 { 1 } else { 0 }, total_before)
+    };
+
+    json!({
+        "rows": kept, "total": total, "total_all": total_all,
+        "page": page, "page_size": size, "pages": pages, "from": first, "to": last,
+    })
+}
