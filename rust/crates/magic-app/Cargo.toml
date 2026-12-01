@@ -11,7 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 magic-blacklist = { path = "../magic-blacklist" }
+magic-core = { path = "../magic-core" }
 magic-db = { path = "../magic-db" }
+magic-io = { path = "../magic-io" }
 magic-media = { path = "../magic-media" }
 magic-metadata = { path = "../magic-metadata" }
 magic-native = { path = "../magic-native" }
@@ -22,6 +24,7 @@ magic-watchlist = { path = "../magic-watchlist" }
 magic-watcher = { path = "../magic-watcher" }
 image = "0.25"
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 tao = "0.38"

@@ -5,6 +5,8 @@ mod api;
 mod bridge;
 mod config;
 mod cover_api;
+mod import_api;
+mod misc_api;
 mod service_api;
 mod system_api;
 mod write_api;
@@ -238,8 +240,7 @@ fn run_selftest() -> wry::Result<()> {
         layout.resource_dir = PathBuf::from(res_override);
     }
     // 打包产物的 data/ 是空目录，自检必须自己建库，否则 database 检查恒为 false。
-    let no_defaults = std::collections::HashMap::new();
-    let _ = magic_db::init_db(&layout.db_path().to_string_lossy(), &no_defaults);
+    let _ = magic_db::init_db(&layout.db_path().to_string_lossy(), &config::defaults());
     let checks = serde_json::json!({
         "web_index": layout.web_dir().join("index.html").is_file(),
         "dictionary": layout.resource_dir.join("app").join("data").join("aliases_builtin.json").is_file(),
@@ -268,7 +269,6 @@ fn run_selftest() -> wry::Result<()> {
 /// 守护入口：对齐 app/daemon.py::run_daemon —— 互斥体 → init_db → watcher 轮询 → 常驻。
 fn run_daemon_entry() -> wry::Result<()> {
     use magic_watcher::{Status, Watcher};
-    use std::collections::HashMap;
     use std::sync::atomic::Ordering;
     use std::thread;
     use std::time::Duration;
@@ -286,16 +286,8 @@ fn run_daemon_entry() -> wry::Result<()> {
     let layout = Layout::resolve(true, &exe_dir, &data_override, portable);
     let db_path = layout.db_path().to_string_lossy().to_string();
 
-    // 默认设置（对齐 config.DEFAULTS 的关键项；INSERT OR IGNORE 幂等）。
-    let mut defaults = HashMap::new();
-    for (k, v) in [
-        ("poll_interval_sec", "3"), ("complete_percent", "90"),
-        ("min_resume_percent", "5"), ("ignore_seconds_at_start", "30"),
-        ("ignore_percent_at_end", "8"), ("recording_enabled", "1"),
-        ("auto_sync_watched", "1"), ("daemon_auto_start", "1"),
-    ] {
-        defaults.insert(k.to_string(), v.to_string());
-    }
+    // 默认设置与 Python config.DEFAULTS 全量对齐（INSERT OR IGNORE 幂等）。
+    let defaults = config::defaults();
     if let Err(e) = magic_db::init_db(&db_path, &defaults) {
         eprintln!("[daemon] init_db 失败：{e}");
         return Ok(());

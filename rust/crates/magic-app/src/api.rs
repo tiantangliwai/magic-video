@@ -19,6 +19,12 @@ pub struct Api {
 
 impl Api {
     pub fn new(resource_dir: PathBuf, data_dir: PathBuf) -> Self {
+        // 对齐 app/api.py::Api.__init__：先 init_db，再预热内置词典。
+        // 原实现漏了这一步，首次启动的 GUI 不会建库、dictionary_status 也拿不到词典。
+        let db_path = data_dir.join("library.db").to_string_lossy().to_string();
+        let _ = magic_db::init_db(&db_path, &super::config::defaults());
+        let ictx = super::import_api::ImportCtx::new(&resource_dir, &data_dir);
+        super::import_api::ensure_builtin_loaded(&ictx);
         Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
             resource_dir,
@@ -47,6 +53,16 @@ impl Api {
         // 系统/播放器方法。
         let sctx = super::system_api::SystemCtx::new(&self.resource_dir, &self.data_dir);
         if let Some(result) = super::system_api::dispatch(&sctx, name, args) {
+            return result;
+        }
+        // 导入 / 词典 / 清单清洗（纯 DB + 字符串，零 Python）。
+        let ictx = super::import_api::ImportCtx::new(&self.resource_dir, &self.data_dir);
+        if let Some(result) = super::import_api::dispatch(&ictx, name, args) {
+            return result;
+        }
+        // 杂项 DB/IO 方法：体检 / 软忽略 / 备份列表 / 看过的目录。
+        let mctx = super::misc_api::MiscCtx::new(&self.data_dir);
+        if let Some(result) = super::misc_api::dispatch(&mctx, name, args) {
             return result;
         }
         match name {
@@ -456,7 +472,9 @@ mod tests {
 
     #[test]
     fn dispatch_known_and_unknown() {
-        let api = Api::new(PathBuf::from("D:/app"), PathBuf::from("D:/data"));
+        // Api::new 现在会 init_db，绝不能把测试库写到 D:/data 这类真实路径。
+        let tmp = std::env::temp_dir().join(format!("magic-app-api-test-{}", std::process::id()));
+        let api = Api::new(PathBuf::from("D:/app"), tmp);
         let (ok, v) = api.dispatch("get_app_info", &[]);
         assert!(ok);
         assert_eq!(v["backend"], "rust");

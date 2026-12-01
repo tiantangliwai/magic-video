@@ -13,7 +13,17 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BASE = os.path.join(ROOT, "data", "_api_write_parity")
+PARITY_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, PARITY_DIR)
+from _guard import guard  # noqa: E402  必须在 import app.* 之前装硬闸
+
+BASE = str(guard(os.path.join(ROOT, "data", "_api_write_parity")))
+# 子进程在 import app.* 之前也装同一道闸；db_path 由 env 传入。
+GUARD_CODE = (
+    "import os,sys;"
+    f"sys.path.insert(0, {PARITY_DIR!r});"
+    "from _guard import guard;guard(os.environ['MAGIC_VIDEO_DATA_DIR']);"
+)
 # 每个 case 用唯一目录，避免任何删除操作（沙箱回收站拦截）
 import uuid
 _RUN = uuid.uuid4().hex[:8]
@@ -66,7 +76,7 @@ def seed(db_path):
     os.makedirs(db_path, exist_ok=True)
     env = dict(os.environ)
     env["MAGIC_VIDEO_DATA_DIR"] = db_path
-    code = (
+    code = GUARD_CODE + (
         "import sys,json;"
         "sys.path.insert(0, " + repr(ROOT) + ");"
         "from app import db as d;"
@@ -84,7 +94,7 @@ def run_py_child(db_path, name, args):
     """子进程：import 前设好环境变量，执行 Python Api 方法。"""
     env = dict(os.environ)
     env["MAGIC_VIDEO_DATA_DIR"] = db_path
-    code = (
+    code = GUARD_CODE + (
         "import json,os,sys;"
         "sys.path.insert(0, " + repr(ROOT) + ");"
         "from app import api as m;"

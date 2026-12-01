@@ -8,9 +8,12 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-TESTDATA = os.path.join(ROOT, "data", "_api_parity")
+PARITY_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, PARITY_DIR)
+from _guard import guard  # noqa: E402  必须在 import app.* 之前装硬闸
+
+TESTDATA = str(guard(os.path.join(ROOT, "data", "_api_parity")))
 sys.path.insert(0, ROOT)
-os.environ["MAGIC_VIDEO_DATA_DIR"] = TESTDATA
 
 if os.path.exists(TESTDATA):
     shutil.rmtree(TESTDATA)

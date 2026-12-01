@@ -614,3 +614,12 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - **启动入口**：`start`、`start.bat`、`start_daemon.bat` 优先拉 `rust/target/release/magic-video.exe`，回退 `target/debug`，找不到时明确提示 cargo 命令；不再依赖 `.venv`/`pythonw`/`run.py`。Python 入口仅保留作开发与 parity 对照，不进产物。
 - **测试同步**：`tests/test_packaging.py` 新增四条断言（构建链无 Python 运行时、Rust/Python 版本对齐、安装验证指向 rust-stage、快捷方式指向 Rust exe）；`tests/test_startup.py` 改为校验一键脚本走 Rust exe；`run_changed_tests.py` 补 `installer/verify_install_flow.py → tests.test_packaging` 映射。
 - **验证**：增量门禁 **61/61**、cargo workspace **46/46**、compileall + `node --check web/app.js` 全绿；release 构建 + staging + `exe --selftest` 实体链路验证通过。ZIP/MSI 正式产物**未生成**（需用户明确发版/打包授权）。
+
+### 16.11 导入 / 词典方法批次（任务 57 续，完成）
+- 新模块 `magic-app/src/import_api.rs` 接入 5 个纯 DB + 字符串方法：`clean_watched_list`（幂等清洗脏标题，只改 title/title_cn/match_by；垃圾行按原语义 DELETE）、`commit_import`（四元组判重 + 待确认 + 手改中文名记忆 + 解除同步忽略）、`commit_import_list`（进度只增不减 / 不覆盖 user 中文名，skipped 累加）、`read_import_file`（20MB 上限 + 格式探测）、`dictionary_status`（词典统计 + scrape_cache）。dispatch 覆盖约 **89** 方法名。
+- 复用 `magic_core::clean_watched_title / sync_key`、`magic_io::detect_format`、`magic_service::scrape_cache_stats`，`magic-app` 新增 `magic-core` / `magic-io` 依赖。
+- **顺带修两个生产缺陷**：
+  - Rust `Api::new()` 原来既不 `init_db()` 也不预热内置词典（Python `Api.__init__` 两者都做）。现在新增 `config::defaults()` 与 `app/config.py::DEFAULTS` **39 项逐项对齐**（含完整视频黑名单词表），`Api::new()` / `run_selftest()` / `--daemon` 统一使用，避免零 Python 产物首次启动缺设置。
+  - `read_import_file` 对齐 Python `Path.read_text()` 的 universal newlines，把 CRLF / CR 归一成 LF（首轮 parity 因此不一致）。
+- **验证**：新脚本 `rust/parity/run_api_import_parity.py` 双隔离库 **8/8**（返回值 + watched_list / name_alias 最终内容）；旧 parity 不回归：写 14/14、读 16/16；cargo workspace **49/49**。
+- 剩余（任务 57）：`preview_import*` 在线匹配、`rematch_all` / `import_alias_file`（在线重刮）、`get_poster_wall` 卡片聚合、`choose_*` 文件对话框、Everything / 备份 / Obsidian / 字幕等辅助模块，以及任务 59 远程服务。

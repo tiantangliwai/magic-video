@@ -126,7 +126,11 @@ def build_exe() -> Path:
 def copy_tree(src: Path, dst: Path) -> None:
     if not src.is_dir():
         raise SystemExit(f"缺少随包资源目录：{src}")
-    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # 覆盖式复制：不做「先删整目录」，受管环境会拦截批量删除，且重跑构建更稳。
+    shutil.copytree(
+        src, dst, dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
 
 
 def stage_docs(stage: Path) -> None:
