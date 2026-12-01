@@ -416,6 +416,50 @@ fn player_adjacent(ctx: &MiscCtx, args: &[Value]) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// open_watched_folder(item_id) —— 用资源管理器打开作品目录（只读）
+// ---------------------------------------------------------------------------
+fn open_watched_folder(ctx: &MiscCtx, args: &[Value]) -> Value {
+    let rid = match args.get(0) {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+        Some(Value::String(s)) => match s.trim().parse::<i64>() {
+            Ok(v) => v,
+            Err(_) => return json!({"ok": false, "error": "条目编号无效"}),
+        },
+        _ => return json!({"ok": false, "error": "条目编号无效"}),
+    };
+    let row = match magic_db::row(
+        &ctx.db_path,
+        "SELECT id, title, title_cn FROM watched_list WHERE id = ?",
+        &[json!(rid)],
+    ).ok().flatten() {
+        Some(r) => r,
+        None => return json!({"ok": false, "error": "这条记录已不存在"}),
+    };
+    let empty = HashMap::new();
+    let gs = |k: &str| -> String {
+        magic_db::get_setting(&ctx.db_path, k, None, &empty).ok().flatten().unwrap_or_default()
+    };
+    let state = build_state(&gs("video_blacklist"), &gs("video_blacklist_paths"), &gs("blacklist_enabled"));
+    let media = magic_watchlist::media_haystacks(&ctx.db_path, &state, &empty).unwrap_or_default();
+    let roots: Vec<String> = db_rows(&ctx.db_path, "SELECT path FROM directories", &[])
+        .iter().map(|r| py_str(r.get("path"))).collect();
+    let folder = watched_folder_for(&py_str(row.get("title")), &py_str(row.get("title_cn")), &media, &roots);
+    if folder.is_empty() {
+        return json!({"ok": false, "error": "没有匹配到扫描目录里的对应作品，无法跳转"});
+    }
+    let (safe, why) = magic_native::fileops::is_safe_directory(Some(&folder), &roots, Path::new(&folder).is_dir());
+    if !safe {
+        let message = if why.is_empty() { "目录校验未通过".to_string() } else { why };
+        return json!({"ok": false, "error": message});
+    }
+    // explorer.exe 不是 shell 命令，路径作为独立参数传递，无法被拼接注入
+    match std::process::Command::new("explorer.exe").arg(&folder).spawn() {
+        Ok(_) => json!({"ok": true, "path": folder}),
+        Err(e) => json!({"ok": false, "error": e.to_string()}),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // get_delete_candidates(file_ids, group_id) —— 删除前清单预览（只读）
 // ---------------------------------------------------------------------------
 fn delete_candidate(ctx: &MiscCtx, fid: i64) -> Value {
@@ -510,6 +554,7 @@ pub fn dispatch(ctx: &MiscCtx, name: &str, args: &[Value]) -> Option<(bool, Valu
         "set_embed_player" => Ok(set_embed_player(ctx, args)),
         "player_adjacent" => Ok(player_adjacent(ctx, args)),
         "get_delete_candidates" => Ok(get_delete_candidates(ctx, args)),
+        "open_watched_folder" => Ok(open_watched_folder(ctx, args)),
         #[cfg(windows)]
         "choose_directory" => Ok(dialog_result(magic_native::dialog::choose_directory())),
         #[cfg(windows)]

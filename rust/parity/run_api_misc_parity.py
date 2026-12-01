@@ -69,6 +69,9 @@ CASES = [
     ("get_delete_candidates", [[1], ""], None),
     ("get_delete_candidates", [[2], ""], None),
     ("get_delete_candidates", [[], ""], None),
+    # 成功分支会真开 explorer，只测失败分支
+    ("open_watched_folder", ["x"], None),
+    ("open_watched_folder", [999], None),
 ]
 
 

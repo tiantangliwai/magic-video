@@ -654,3 +654,8 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - `sync_watched_auto` 复刻 8 秒节流 + `auto_sync_watched` 开关（进程内 `Mutex<Instant>`，对齐 api._AUTO_SYNC_AT）。
 - **明确边界**：旧库「每集一行」的 `_merge_playback_duplicates()` 未在 Step 1 复刻（返回 merged=0），面向干净库；如需历史兼容后续补 dedicated 迁移。
 - **验证**：新脚本 `rust/parity/run_api_sync_parity.py` 双隔离库 **3/3**（干净插入 / 已有区间扩展 / 整部 NULL 回填，对比返回值 + watched_list 全表）；增量门禁 20/20、Rust 全量无失败。
+
+### 16.17 删除候选预览（任务 57 续，完成）
+- `misc_api.rs` 新增 `get_delete_candidates(file_ids, group_id)`：file_ids 路径完整复刻（安全路径判定 + 文件存在性 + 回收站/外部/未看完理由），group_id 树反查分支明确降级返回「找不到分组」而非静默空。dispatch 覆盖约 **105** 方法名。
+- **验证**：杂项 parity 扩到 **14/14**（新增 3 例：可删/不可删/空 ID）。
+- 剩余（任务 57，27 个）：改名传播（rename_work / update_watched）、在线匹配四方法（preview_import* / import_alias_file / rematch_all / web_search）、扫描（scan_now / get_last_scan）、字幕三件套、回收站删除、内嵌播放器两方法、面板两方法、封面抓取两方法、Obsidian/snapshot/export 辅助四件套。其中多数强依赖真机 GUI / 在线网络，自动化 parity 覆盖受限。
