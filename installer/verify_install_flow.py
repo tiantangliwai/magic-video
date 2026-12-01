@@ -14,7 +14,7 @@
     .venv/Scripts/python.exe installer/verify_install_flow.py            # 端到端（要 MSI 产物）
     .venv/Scripts/python.exe installer/verify_install_flow.py --static   # 只做静态核对，不需凭产物
 
-``--static`` 模式不需要 WiX 与 PyInstaller 产物，只检查 product.wxs 里三处易回归的属性
+``--static`` 模式不需要 WiX 与 Rust 产物，只检查 product.wxs 里三处易回归的属性
 （目录 Id 是否全大写、是否标 Secure、是否写并读回 InstallPath），CI 与本机随时能跑。
 真机层（安装 → 带路径升级 → 卸载）必须在干净机器上人工执行，清单见 ``MANUAL_CHECKLIST``。
 """
@@ -32,7 +32,7 @@ import winreg
 # 真机验证必须人工确认的项（--static 会把它打印出来，对照执行）
 MANUAL_CHECKLIST = (
     "干净机器（或用独立用户账户）双击 MSI，向导里把路径改成 D:\\MagicVideoTest",
-    "安装完成后确认 D:\\MagicVideoTest\\Magic Video.exe 存在，C 盘默认目录不存在",
+    "安装完成后确认 D:\\MagicVideoTest\\magic-video.exe 存在，C 盘默认目录不存在",
     "确认 HKCU\\Software\\Magic Video\\InstallPath 等于刚才选的路径（regedit 查看）",
     "直接双击新版 MSI 升级，向导默认路径应已是刚才那个目录，一路下一步即可",
     "升级后确认程序还在原目录、开始菜单快捷方式只有一个、旧版本已从「应用和功能」消失",
@@ -43,7 +43,7 @@ MANUAL_CHECKLIST = (
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WIX = ROOT / "build" / "tools" / "wix" / "tools"
 WORK = ROOT / "build" / "installer-test"
-APP_DIR = ROOT / "build" / "pyi-dist" / "Magic Video"
+APP_DIR = ROOT / "build" / "rust-stage"
 COMPONENTS = ROOT / "build" / "wix" / "components.wxs"
 
 TEST_UPGRADE_CODE = "{A7C31D8E-4F62-4B19-8E70-2C5B9D1A6F43}"
@@ -181,7 +181,7 @@ def main() -> int:
     if "--static" in sys.argv:
         return run_static()
     if not APP_DIR.is_dir():
-        raise SystemExit(f"缺少 PyInstaller 产物：{APP_DIR}（先跑 build_dist.py）")
+        raise SystemExit(f"缺少 Rust 产物：{APP_DIR}（先跑 build_dist.py）")
     if not COMPONENTS.is_file():
         raise SystemExit(f"缺少 components.wxs：{COMPONENTS}（先跑 build_dist.py）")
 
@@ -204,7 +204,7 @@ def main() -> int:
         # 1) 指定自定义路径安装
         code = install(msi_old, WORK / "install-a.log", {"APPFOLDER": str(custom)})
         print(f"[1] 安装 0.1.5 到 {custom} → msiexec 退出码 {code}")
-        exe = custom / "Magic Video.exe"
+        exe = custom / "magic-video.exe"
         if code != 0:
             failures.append(f"指定路径安装失败，退出码 {code}")
         elif not exe.is_file():

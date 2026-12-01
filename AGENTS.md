@@ -130,6 +130,9 @@ Magic Video 是**纯本地**的播放历史与断点续播工具：pywebview 原
 
 ## 2. 架构约束
 
+> **生产链路（2026-12-01 起，任务 58）**：发布产物已切到 Rust 主程序 `rust/crates/magic-app` → `magic-video.exe`（tao + wry + WebView2，`web/` 原样复用，`window.pywebview.api.*` 经 IPC shim 映射到 Rust `Api::dispatch`）。下面的 Python 链路只用于源码开发 / parity 对照，**不进安装包**；`build_dist.py` 不再打 PyInstaller，产物零 `python*.dll` / `_internal/` / `.pyd`。迁移细节见 `docs/RUST_MIGRATION_PLAN.md` §16。
+> **零 Python 运行时铁律**：`rust/Cargo.toml` 的 workspace 版本必须与 `app/__init__.py::__version__` 对齐，否则 MSI `MajorUpgrade` 会误判降级；WiX 快捷方式指向 `magic-video.exe`，不是 `Magic Video.exe`。
+
 ```
 run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.js
                               │ js_api 进程内桥接
@@ -275,11 +278,11 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 | 单元测试 | `tests/test_*.py` | `unittest`，继承 `tests.base.IsolatedDbTestCase` | ✅ |
 | 测试入口 | `run_tests.py` | 零第三方依赖；写 `<默认数据目录>/test_last.json`（现为 `D:\magicvideo\test_last.json`） | ✅ |
 | 内置离线词典 | `app/data/aliases_builtin.json` | `{"items":[{"cn","orig","aliases","bgm","season"}]}` | ✅ |
-| 构建脚本 | `build_dist.py` | 一键生成 PyInstaller onedir + 绿色 ZIP + WiX MSI | ✅ |
+| 构建脚本 | `build_dist.py` | 构建期只用系统 Python 标准库：`cargo build --release -p magic-app` → staging → 绿色 ZIP + WiX MSI；产物零 Python 运行时 | ✅ |
 | MSI 安装包定义 | `installer/product.wxs` | WiX v3，版本由 candle `-dProductVersion` 注入 | ✅ |
 | 打包版路径与启动适配 | `app/config.py::resolve_layout` / `app/runtime.py` | 资源/数据分离、两种形态启动命令 | ✅ |
 | 可执行产物 | `dist/` | `MagicVideo-<版本>-win64-portable.zip` / `.msi` | ❌ `.gitignore: dist/` |
-| 构建中间物与工具 | `build/` | PyInstaller 输出、WiX 3.14 工具、wixobj、自检解包 | ❌ `.gitignore: build/` |
+| 构建中间物与工具 | `build/` | Rust staging（`rust-stage/`）、WiX 3.14 工具、wixobj、自检解包 | ❌ `.gitignore: build/` |
 | 运行数据库 / 封面 / 日志 | `data/` | `library.db`（WAL） | ❌ `.gitignore: /data/` |
 | 测试结果快照 / 同步历史 | `data/` | `test_last.json` / `obsidian_history.json` | ❌ |
 | Obsidian 同步笔记 | vault 内 `Magic Video/` | `00 项目总览.md` 等 6 篇 + `06 开发日志/YYYY-MM-DD.md` | ❌ 仓库外 |
@@ -365,7 +368,7 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 - 剧集墙改动：「查看分集」必须带 `search_keyword`；脏分组名（如 `1.36G`）要退回组内 `title_cn` 或文件名括号里的中文片名；卡片不得再出现「播放下一集」或封面抓取控件。
 - 内嵌播放改动：`tests/test_embedded_player.py` 必须覆盖坐标 DPR 换算、`SetParent`/`SetWindowPos` 失败、找不到主窗口 / 播放器窗口、降级为外部播放、`detach` 还原；`tests/test_potplayer.py` 必须覆盖从 `embed_hwnd` 回查子窗口 HWND 与陈旧句柄拒绝。所有 Win32 调用一律 mock，绝不启动真实播放器。
 - 人工删除改动：`tests/test_manual_cleanup.py` 必须覆盖回收站路径安全、零 `DELETE FROM media_files`、历史单条删除、整剧看完判定、清单预览与伪造 id 拒绝、失败不落标记、扫描恢复标记、前端静态契约；所有 `SHFileOperationW` 调用一律 mock（`file_ops._shell_trash` 在 `setUp` 全局钉死），**绝不真删文件**；本地文件只走回收站 + `UPDATE deleted_at`，观看记录只能由用户逐条人工删除。
-- **仅用户要求发版或改打包链时**：`python build_dist.py` 跑通，并确认 `exe --selftest` 全通过、ZIP 与 MSI 关键文件齐全（验收清单见 `docs/TESTING.md` 第 9 节）。
+- **仅用户要求发版或改打包链时**：`python build_dist.py` 跑通（Rust 链路：`cargo build --release -p magic-app` → `build/rust-stage`），并确认 `magic-video.exe --selftest` 报 `backend=rust` 且版本与 `app/__init__.py` 一致、ZIP 与 MSI 关键文件齐全（验收清单见 `docs/TESTING.md` 第 9 节）。
 - 窗口冒烟：`webview.create_window(..., hidden=True)` + 线程内 `evaluate_js` 检查 8 页渲染，完成后 `destroy()`。
 
 ---

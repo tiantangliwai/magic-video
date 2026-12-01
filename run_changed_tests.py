@@ -74,6 +74,7 @@ IMPACT: dict[str, tuple[str, ...]] = {
                          "tests.test_watchlist_top", "tests.test_blacklist"),
     "app/textmatch.py": ("tests.test_watchlist", "tests.test_covers"),
     "installer/product.wxs": ("tests.test_packaging",),
+    "installer/verify_install_flow.py": ("tests.test_packaging",),
     "app/everything.py": ("tests.test_everything", "tests.test_quicksearch",
                           "tests.test_everything_open"),
     "app/embedded_player.py": ("tests.test_embedded_player", "tests.test_potplayer"),

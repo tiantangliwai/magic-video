@@ -237,6 +237,9 @@ fn run_selftest() -> wry::Result<()> {
     if !res_override.is_empty() {
         layout.resource_dir = PathBuf::from(res_override);
     }
+    // 打包产物的 data/ 是空目录，自检必须自己建库，否则 database 检查恒为 false。
+    let no_defaults = std::collections::HashMap::new();
+    let _ = magic_db::init_db(&layout.db_path().to_string_lossy(), &no_defaults);
     let checks = serde_json::json!({
         "web_index": layout.web_dir().join("index.html").is_file(),
         "dictionary": layout.resource_dir.join("app").join("data").join("aliases_builtin.json").is_file(),

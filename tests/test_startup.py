@@ -160,15 +160,18 @@ class StartScriptTests(unittest.TestCase):
         else:
             self.assertTrue(self.script.stat().st_mode & stat.S_IXUSR)
 
-    def test_script_uses_venv_real_data_and_run(self):
+    def test_script_uses_rust_exe_real_data_and_no_python(self):
+        """零 Python 运行时：一键启动直接拉 Rust exe，数据目录优先级保持不变。"""
         text = self.script.read_text(encoding="utf-8")
         self.assertIn('#!/usr/bin/env bash', text)
-        self.assertIn('.venv/Scripts/python.exe', text)
+        self.assertIn('rust/target/release/magic-video.exe', text)
+        self.assertIn('rust/target/debug/magic-video.exe', text)
         self.assertIn('MAGIC_VIDEO_DATA_DIR', text)
         self.assertIn('Magic Video', text)
         self.assertIn('D:\\magicvideo', text)
         self.assertNotIn('%APPDATA%', text)
-        self.assertIn('run.py', text)
+        self.assertNotIn('.venv/Scripts/python.exe', text)
+        self.assertNotIn('run.py', text)
         self.assertNotIn('dev.py', text)
 
     def test_source_layout_honors_real_data_override(self):

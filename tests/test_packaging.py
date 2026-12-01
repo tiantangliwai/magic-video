@@ -226,8 +226,43 @@ class InstallerDefinitionTests(unittest.TestCase):
 
     def test_shortcut_points_at_the_same_directory(self):
         directory_id = self._install_dir_id()
-        self.assertIn(f'Target="[{directory_id}]Magic Video.exe"', self.wxs)
+        # 零 Python 运行时：快捷方式必须指向 Rust 产物 magic-video.exe，
+        # 不能退回 PyInstaller 的 "Magic Video.exe"。
+        self.assertIn(f'Target="[{directory_id}]magic-video.exe"', self.wxs)
         self.assertIn(f'WorkingDirectory="{directory_id}"', self.wxs)
+        self.assertNotIn('Target="[APPFOLDER]Magic Video.exe"', self.wxs)
+
+    def test_build_pipeline_is_python_free_at_runtime(self):
+        """构建脚本只用系统 Python 标准库，产物不含任何 Python 运行时。"""
+        self.assertIn('cargo, "build", "--release", "-p", "magic-app"', self.build)
+        self.assertIn('APP_EXE = "magic-video.exe"', self.build)
+        self.assertNotIn('"-m", "PyInstaller"', self.build)
+        self.assertNotIn('"--collect-all"', self.build)
+        self.assertNotIn('".venv" / "Scripts" / "python.exe"', self.build)
+        self.assertNotIn("from PIL import", self.build)
+        self.assertNotIn("from app import __version__", self.build)
+
+    def test_rust_and_python_versions_are_aligned(self):
+        """MSI ProductVersion 来自 Python 真源，exe 报 CARGO_PKG_VERSION，二者必须一致。"""
+        root = Path(__file__).resolve().parent.parent
+        py_version = re.search(
+            r'^__version__\s*=\s*"([^"]+)"',
+            (root / "app" / "__init__.py").read_text(encoding="utf-8"), re.M,
+        )
+        rs_version = re.search(
+            r'^version\s*=\s*"([^"]+)"',
+            (root / "rust" / "Cargo.toml").read_text(encoding="utf-8"), re.M,
+        )
+        self.assertIsNotNone(py_version)
+        self.assertIsNotNone(rs_version)
+        self.assertEqual(py_version.group(1), rs_version.group(1))
+
+    def test_installer_verifier_points_at_rust_stage(self):
+        """端到端安装验证必须拿 Rust 暂存目录，而不是旧的 PyInstaller 产物。"""
+        root = Path(__file__).resolve().parent.parent
+        text = (root / "installer" / "verify_install_flow.py").read_text(encoding="utf-8")
+        self.assertIn('"build" / "rust-stage"', text)
+        self.assertIn('custom / "magic-video.exe"', text)
 
     def test_upgrade_remembers_previous_install_path(self):
         """安装时写 HKCU InstallPath，升级时由 AppSearch 读回来，避免每次都回默认路径。"""

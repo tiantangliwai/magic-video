@@ -1,19 +1,28 @@
-"""一键构建 Magic Video 的绿色版 ZIP 与 MSI 安装包。
+"""一键构建 Magic Video 的 **Rust 原生**绿色版 ZIP 与 MSI 安装包。
 
-用法（在项目根目录，使用已装好依赖的虚拟环境）：
-    .venv/Scripts/python.exe build_dist.py
-    .venv/Scripts/python.exe build_dist.py --skip-pyi    # 复用已有 PyInstaller 输出
-    .venv/Scripts/python.exe build_dist.py --no-msi      # 只出绿色版
+用法（项目根目录，系统 Python 即可；构建脚本本身只用标准库，不进产物）：
+    python build_dist.py
+    python build_dist.py --skip-build    # 复用 rust/target/release/magic-video.exe
+    python build_dist.py --no-msi        # 只出绿色版
+    python build_dist.py --no-verify     # 跳过 exe --selftest
 
 产物（dist/ 与 build/ 已在 .gitignore 中，不入库）：
     dist/MagicVideo-<version>-win64-portable.zip   绿色版，数据写在解压目录 data/
     dist/MagicVideo-<version>-win64.msi           安装版，数据写在 D:\\magicvideo
+
+零 Python 运行时：产物只有 magic-video.exe + web/ + data/ + app/data/aliases_builtin.json
++ assets/covers/ + docs 白名单，不再有 python*.dll / _internal/ / .pyd / PyInstaller 引导。
+构建期不再需要 .venv、PyInstaller、Pillow 或 pywebview 等 Python 包。
+
+版本号唯一真源仍是 app/__init__.py 的 __version__，rust/Cargo.toml 的
+workspace.package.version 必须与之对齐，否则 MSI MajorUpgrade 会误判降级。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,18 +31,15 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
-
-from app import __version__  # noqa: E402
-
-VENV_PY = ROOT / ".venv" / "Scripts" / "python.exe"
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
+RUST_ROOT = ROOT / "rust"
+RUST_EXE = RUST_ROOT / "target" / "release" / "magic-video.exe"
+STAGE = BUILD / "rust-stage"
 WIX_TOOLS = BUILD / "tools" / "wix" / "tools"
 WIX_WORK = BUILD / "wix"
-PYI_DIST = BUILD / "pyi-dist"
 APP_NAME = "Magic Video"
-APP_EXE = "Magic Video.exe"
+APP_EXE = "magic-video.exe"
 WIX_PACKAGE_URL = "https://api.nuget.org/v3-flatcontainer/wix/3.14.1/wix.3.14.1.nupkg"
 
 # 随包分发的 docs 只含这些交付文档。Obsidian 积累产物（封面积累_*.tar.gz、
@@ -50,18 +56,45 @@ def log(message: str) -> None:
     print(f"[build] {message}", flush=True)
 
 
-def run(cmd: list[str], *, timeout: int | None = None) -> None:
+def run(cmd: list[str], *, timeout: int | None = None, env: dict[str, str] | None = None) -> None:
     log("$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
-    subprocess.run(cmd, check=True, cwd=str(ROOT), timeout=timeout)
+    subprocess.run(cmd, check=True, cwd=str(ROOT), timeout=timeout, env=env)
 
 
-def ensure_venv() -> None:
-    if not VENV_PY.is_file():
-        raise SystemExit(
-            "缺少构建环境：请先执行\n"
-            "  python -m venv .venv\n"
-            "  .venv/Scripts/python.exe -m pip install -r requirements.txt pyinstaller"
-        )
+def read_version() -> str:
+    """纯文本读取版本，不 import app（避免触发代理模块与数据目录初始化）。"""
+    text = (ROOT / "app" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'^__version__\s*=\s*"([^"]+)"', text, re.M)
+    if not match:
+        raise SystemExit("app/__init__.py 里找不到 __version__")
+    return match.group(1)
+
+
+VERSION = read_version()
+
+
+def find_cargo() -> tuple[str, dict[str, str]]:
+    """定位 cargo 并补齐 RUSTUP_HOME/CARGO_HOME（本机 SDK 装在 D 盘）。"""
+    cargo = shutil.which("cargo")
+    if not cargo:
+        for candidate in (
+            Path("D:/tool/SDK/cargo/bin/cargo.exe"),
+            Path.home() / ".cargo" / "bin" / "cargo.exe",
+        ):
+            if candidate.is_file():
+                cargo = str(candidate)
+                break
+    if not cargo:
+        raise SystemExit("找不到 cargo：请把 Rust bin 目录加入 PATH 或设置 D:/tool/SDK/cargo")
+
+    env = dict(os.environ)
+    for key, default in (
+        ("RUSTUP_HOME", Path("D:/tool/SDK/rustup")),
+        ("CARGO_HOME", Path("D:/tool/SDK/cargo")),
+    ):
+        if not env.get(key) and default.is_dir():
+            env[key] = str(default)
+    return cargo, env
 
 
 def ensure_wix() -> None:
@@ -78,79 +111,52 @@ def ensure_wix() -> None:
         raise SystemExit("WiX 工具解压失败：缺 candle.exe")
 
 
-def make_icon() -> Path:
-    from PIL import Image, ImageDraw
+def build_exe() -> Path:
+    cargo, env = find_cargo()
+    log(f"开始 Rust release 构建，版本 {VERSION}")
+    run([
+        cargo, "build", "--release", "-p", "magic-app",
+        "--manifest-path", str(RUST_ROOT / "Cargo.toml"),
+    ], timeout=1800, env=env)
+    if not RUST_EXE.is_file():
+        raise SystemExit(f"cargo 未生成 {APP_EXE}：{RUST_EXE}")
+    return RUST_EXE
 
-    icon = BUILD / "magic_video.ico"
-    BUILD.mkdir(parents=True, exist_ok=True)
-    image = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((8, 8, 248, 248), radius=56, fill=(59, 110, 245, 255))
-    draw.polygon([(100, 72), (100, 184), (188, 128)], fill=(255, 255, 255, 255))
-    image.save(icon, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    return icon
+
+def copy_tree(src: Path, dst: Path) -> None:
+    if not src.is_dir():
+        raise SystemExit(f"缺少随包资源目录：{src}")
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 
-def stage_docs() -> Path:
-    """把交付文档复制到一个干净的暂存目录，供 PyInstaller --add-data 使用。
-
-    直接 add-data 整个 docs/ 会把 Obsidian 积累的用户数据（含中文文件名与大体积
-    快照包）带进安装包，既撑爆体积又让 WiX 的 1252 代码页报 LGHT0311。这里只挑
-    BUNDLED_DOCS 白名单里的交付文档，暂存目录由 build_dist 自己管理、可反复重建。
-    """
-    stage = BUILD / "doc-stage"
-    if stage.exists():
-        shutil.rmtree(stage)
-    stage.mkdir(parents=True, exist_ok=True)
+def stage_docs(stage: Path) -> None:
+    """只挑交付文档进包，避免中文名 Obsidian 积累产物触发 WiX LGHT0311。"""
+    target = stage / "docs"
+    target.mkdir(parents=True, exist_ok=True)
     for name in BUNDLED_DOCS:
         src = ROOT / "docs" / name
         if not src.is_file():
             raise SystemExit(f"缺少随包交付文档：{src}")
-        shutil.copy2(src, stage / name)
-    return stage
+        shutil.copy2(src, target / name)
 
 
-def build_exe() -> Path:
-    icon = make_icon()
-    doc_stage = stage_docs()
-    sep = os.pathsep  # Windows 上为 ";"
-    cmd = [
-        str(VENV_PY), "-m", "PyInstaller",
-        "--noconfirm", "--clean", "--onedir", "--windowed",
-        "--name", APP_NAME,
-        "--icon", str(icon),
-        "--distpath", str(PYI_DIST),
-        "--workpath", str(BUILD / "pyi-work"),
-        "--specpath", str(BUILD / "pyi-spec"),
-        "--add-data", f"{ROOT / 'web'}{sep}web",
-        "--add-data", f"{ROOT / 'assets'}{sep}assets",
-        "--add-data", f"{ROOT / 'app' / 'data'}{sep}app/data",
-        "--add-data", f"{doc_stage}{sep}docs",
-        "--add-data", f"{ROOT / 'CHANGELOG.md'}{sep}.",
-        "--add-data", f"{ROOT / 'README.md'}{sep}.",
-        "--collect-all", "webview",
-        "--collect-all", "clr_loader",
-        "--collect-all", "pystray",
-        # 蓝牙音箱保障（app/bluetooth.py）：pycaw 封装 CoreAudio COM，comtypes 运行时
-        # 动态生成类型库缓存，两者都要整包收集，否则打包版探测会降级为 error。
-        "--collect-all", "pycaw",
-        "--collect-all", "comtypes",
-        "--hidden-import", "clr",
-        "--hidden-import", "psutil",
-        "--hidden-import", "requests",
-        "--hidden-import", "PIL.Image",
-        "--hidden-import", "app.daemon",
-        "--hidden-import", "app.runtime",
-        # iPhone PWA 远程服务由 run.py --remote-server 分支调用，静态分析看不到，
-        # 不显式收集会导致打包后点「启动」报模块不存在。
-        "--hidden-import", "app.remote_server",
-        str(ROOT / "run.py"),
-    ]
-    run(cmd, timeout=900)
-    output = PYI_DIST / APP_NAME
-    if not (output / APP_EXE).is_file():
-        raise SystemExit(f"PyInstaller 未生成 {APP_EXE}：{output}")
-    return output
+def stage_app(exe: Path) -> Path:
+    """把 Rust exe 与全部运行时资源收进一个干净目录，供 ZIP 与 heat 共用。"""
+    if STAGE.exists():
+        shutil.rmtree(STAGE)
+    STAGE.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(exe, STAGE / APP_EXE)
+    copy_tree(ROOT / "web", STAGE / "web")
+    copy_tree(ROOT / "app" / "data", STAGE / "app" / "data")
+    covers = ROOT / "assets" / "covers"
+    if covers.is_dir():
+        copy_tree(covers, STAGE / "assets" / "covers")
+    stage_docs(STAGE)
+    for name in ("README.md", "CHANGELOG.md"):
+        shutil.copy2(ROOT / name, STAGE / name)
+    (STAGE / "data").mkdir(parents=True, exist_ok=True)
+    log(f"暂存完成：{STAGE}")
+    return STAGE
 
 
 def make_portable_zip(app_dir: Path) -> Path:
@@ -161,7 +167,7 @@ def make_portable_zip(app_dir: Path) -> Path:
         encoding="utf-8",
     )
     DIST.mkdir(parents=True, exist_ok=True)
-    zip_path = DIST / f"MagicVideo-{__version__}-win64-portable.zip"
+    zip_path = DIST / f"MagicVideo-{VERSION}-win64-portable.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for path in sorted(app_dir.rglob("*")):
             if path.is_file():
@@ -185,12 +191,12 @@ def make_msi(app_dir: Path) -> Path:
     run([
         str(WIX_TOOLS / "candle.exe"), "-nologo",
         f"-dSourceDir={app_dir}",
-        f"-dProductVersion={__version__}",
+        f"-dProductVersion={VERSION}",
         "-out", str(WIX_WORK) + os.sep,
         str(ROOT / "installer" / "product.wxs"),
         str(components),
     ], timeout=300)
-    msi_path = DIST / f"MagicVideo-{__version__}-win64.msi"
+    msi_path = DIST / f"MagicVideo-{VERSION}-win64.msi"
     run([
         str(WIX_TOOLS / "light.exe"), "-nologo", "-sval",
         "-ext", "WixUIExtension",
@@ -205,7 +211,7 @@ def make_msi(app_dir: Path) -> Path:
 
 
 def verify(app_dir: Path) -> None:
-    """运行 exe --selftest，确认依赖、资源路径与数据库在打包环境下都可用。"""
+    """运行 exe --selftest，确认资源、数据库与 Rust backend 在打包环境下都可用。"""
     exe = app_dir / APP_EXE
     with tempfile.TemporaryDirectory(prefix="magicvideo-selftest-") as tmp:
         env = dict(os.environ, MAGIC_VIDEO_DATA_DIR=tmp)
@@ -222,30 +228,33 @@ def verify(app_dir: Path) -> None:
                 f"自检未写出报告（退出码 {proc.returncode}）。stderr: {(proc.stderr or '')[:400]}"
             )
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        log(f"自检：ok={report['ok']} version={report['version']} frozen={report['frozen']}")
+        log(f"自检：ok={report['ok']} version={report['version']} backend={report.get('backend')}")
         log(f"      资源目录={report['resource_dir']}")
         log(f"      数据目录={report['data_dir']}")
         failed = [k for k, v in report["checks"].items() if not v]
         if failed:
             raise SystemExit(f"自检未通过：{', '.join(failed)}")
+        if report.get("backend") != "rust":
+            raise SystemExit("自检后端不是 rust：产物里混入了 Python 入口")
+        if str(report.get("version")) != VERSION:
+            raise SystemExit(f"版本不一致：exe={report.get('version')} 期望={VERSION}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="构建绿色版 ZIP 与 MSI 安装包")
-    parser.add_argument("--skip-pyi", action="store_true", help="复用已有 PyInstaller 输出")
+    parser = argparse.ArgumentParser(description="构建 Rust 原生绿色版 ZIP 与 MSI 安装包")
+    parser.add_argument("--skip-build", action="store_true", help="复用已有 cargo release 产物")
     parser.add_argument("--no-msi", action="store_true", help="只构建绿色版")
     parser.add_argument("--no-verify", action="store_true", help="跳过 exe 自检")
     args = parser.parse_args()
 
     DIST.mkdir(parents=True, exist_ok=True)
-    if not args.skip_pyi:
-        ensure_venv()
-        log(f"开始 PyInstaller 打包，版本 {__version__}")
-        app_dir = build_exe()
+    if args.skip_build:
+        if not RUST_EXE.is_file():
+            raise SystemExit(f"找不到已有产物：{RUST_EXE}")
+        exe = RUST_EXE
     else:
-        app_dir = PYI_DIST / APP_NAME
-        if not (app_dir / APP_EXE).is_file():
-            raise SystemExit(f"找不到已有产物：{app_dir}")
+        exe = build_exe()
+    app_dir = stage_app(exe)
 
     if not args.no_verify:
         verify(app_dir)

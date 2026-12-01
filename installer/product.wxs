@@ -2,7 +2,9 @@
 <!--
   Magic Video 安装包定义（WiX v3）。
   ProductVersion / SourceDir 由 build_dist.py 通过 candle 的 -d 参数注入，
-  版本号唯一真源仍然是 app/__init__.py 的 __version__。
+  版本号唯一真源仍然是 app/__init__.py 的 __version__，rust/Cargo.toml 的
+  workspace.package.version 必须与之对齐，否则 MajorUpgrade 会误判为降级安装。
+  Rust 迁移后包内只有 magic-video.exe（零 Python 运行时），快捷方式指向它。
   安装范围 perUser：默认装到 %LOCALAPPDATA%\Programs\Magic Video，双击即可安装，无需管理员。
 
   两条硬约束（2026-11-15 用户反馈「重新选了路径还是装到 C 盘」后修正）：
@@ -54,7 +56,7 @@
         <Shortcut Id="AppStartMenuShortcut"
                   Name="Magic Video"
                   Description="Local playback history and resume"
-                  Target="[APPFOLDER]Magic Video.exe"
+                  Target="[APPFOLDER]magic-video.exe"
                   WorkingDirectory="APPFOLDER" />
         <RemoveFolder Id="RemoveAPPMENUFOLDER" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\Magic Video" Name="installed"
