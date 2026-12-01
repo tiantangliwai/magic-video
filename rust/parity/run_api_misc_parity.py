@@ -49,6 +49,7 @@ SEED_SQL = [
     ("INSERT INTO media_files(id,path,filename,title_raw,dir_id,size,status,missing_since) VALUES (3,?,'gone.mkv','未知作品',2,3000,'new','2026-01-01 00:00:00')", [VIDEO3]),
     ("INSERT INTO watched_list(id,title,title_cn,season_no,episode_from,episode_to,source) VALUES (1,'葬送的芙莉莲','葬送的芙莉莲',1,1,12,'manual')", []),
     ("INSERT INTO watch_progress(file_id,position_ms,completed) VALUES (1,0,0)", []),
+    ("UPDATE media_files SET status='new' WHERE id=1", []),
 ]
 
 CASES = [
@@ -65,6 +66,9 @@ CASES = [
     ("player_adjacent", [2, "prev"], None),
     ("player_adjacent", [999, "next"], None),
     ("player_adjacent", ["x", "next"], None),
+    ("get_delete_candidates", [[1], ""], None),
+    ("get_delete_candidates", [[2], ""], None),
+    ("get_delete_candidates", [[], ""], None),
 ]
 
 

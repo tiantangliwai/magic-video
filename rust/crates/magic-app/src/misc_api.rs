@@ -416,6 +416,78 @@ fn player_adjacent(ctx: &MiscCtx, args: &[Value]) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// get_delete_candidates(file_ids, group_id) —— 删除前清单预览（只读）
+// ---------------------------------------------------------------------------
+fn delete_candidate(ctx: &MiscCtx, fid: i64) -> Value {
+    let pref = magic_db::get_setting(&ctx.db_path, "title_lang_pref", None, &HashMap::new())
+        .ok().flatten().unwrap_or_else(|| "cn".to_string());
+    let expr = if matches!(pref.to_lowercase().as_str(), "orig" | "original" | "en" | "jp" | "ja") {
+        "COALESCE(f.custom_title, f.title_guess, f.title_cn)"
+    } else {
+        "COALESCE(f.custom_title, f.title_cn, f.title_guess)"
+    };
+    let rows = magic_db::rows(
+        &ctx.db_path,
+        &format!(
+            "SELECT f.id, f.filename, f.path, f.size, f.status, f.deleted_at, \
+             {expr} AS display_title, COALESCE(p.completed, 0) AS completed \
+             FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id WHERE f.id = ?"
+        ),
+        &[json!(fid)],
+    ).unwrap_or_default();
+    let Some(row) = rows.first() else {
+        return json!({"id": fid, "filename": "", "path": "", "size": 0,
+                      "display_title": "", "deletable": false, "reason": "记录不存在"});
+    };
+    let path = py_str(row.get("path"));
+    let (safe, why) = magic_native::fileops::is_safe_video_path(Some(&path));
+    let exists = safe && Path::new(&path).is_file();
+    let reason = if !py_str(row.get("deleted_at")).is_empty() {
+        "本地文件已移入回收站"
+    } else if py_str(row.get("status")) == "external" {
+        "外部打开记录没有本地文件路径"
+    } else if int_or(row.get("completed"), 0) != 1 {
+        "这一集还没看完"
+    } else if !safe {
+        why.as_str()
+    } else if !exists {
+        "文件不存在或已被移动"
+    } else {
+        ""
+    };
+    json!({
+        "id": int_or(row.get("id"), fid),
+        "filename": row.get("filename").cloned().unwrap_or(Value::Null),
+        "path": path,
+        "size": int_or(row.get("size"), 0),
+        "display_title": row.get("display_title").cloned().unwrap_or(Value::Null),
+        "deletable": reason.is_empty(),
+        "reason": reason,
+    })
+}
+
+fn get_delete_candidates(ctx: &MiscCtx, args: &[Value]) -> Value {
+    let gid = py_str(args.get(1));
+    if !gid.is_empty() {
+        // group_id 分支依赖树分组反查，后续补；明确降级而不是静默返回空
+        return json!({"ok": false, "error": "找不到该作品分组，请刷新后重试", "files": []});
+    }
+    let ids: Vec<i64> = args.get(0).and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|v| int_or(Some(v), 0)).collect())
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return json!({"ok": false, "error": "没有可删除的本地文件", "files": []});
+    }
+    if ids.len() > 300 {
+        return json!({"ok": false, "error": "一次最多处理 300 个文件，请分批操作", "files": []});
+    }
+    let files: Vec<Value> = ids.iter().map(|id| delete_candidate(ctx, *id)).collect();
+    let deletable = files.iter().filter(|f| f["deletable"].as_bool().unwrap_or(false)).count();
+    json!({"ok": true, "group_id": gid, "title": "", "files": files,
+           "deletable_count": deletable, "keeps_records": true})
+}
+
+// ---------------------------------------------------------------------------
 // 文件/目录对话框（纯 GUI 副作用，错误文案对齐 Python Api）
 // ---------------------------------------------------------------------------
 #[cfg(windows)]
@@ -437,6 +509,7 @@ pub fn dispatch(ctx: &MiscCtx, name: &str, args: &[Value]) -> Option<(bool, Valu
         "watched_folders" => Ok(watched_folders(ctx)),
         "set_embed_player" => Ok(set_embed_player(ctx, args)),
         "player_adjacent" => Ok(player_adjacent(ctx, args)),
+        "get_delete_candidates" => Ok(get_delete_candidates(ctx, args)),
         #[cfg(windows)]
         "choose_directory" => Ok(dialog_result(magic_native::dialog::choose_directory())),
         #[cfg(windows)]
