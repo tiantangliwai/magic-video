@@ -10,6 +10,7 @@ mod import_api;
 mod io_api;
 mod misc_api;
 mod poster_api;
+mod sync_api;
 mod service_api;
 mod system_api;
 mod write_api;

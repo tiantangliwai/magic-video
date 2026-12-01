@@ -648,3 +648,9 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - 新模块 `magic-app/src/poster_api.rs` 接入 `get_poster_wall`：本地作品卡 + 按季卡聚合，复用 `build_series_tree` / `magic_text::query_variants` / `magic_watchlist::match_files`，实现 `_watch_state` 五态、`_card_search_keyword`、`_listed_in_watched_list`、`bracket_titles`。dispatch 覆盖约 **102** 方法名。
 - **Step 2 明确降级**：`covers` 返回 `{}`、`cover_status` 返回默认值（16 键）；watched-only 合成卡与 with_cover/no_cover 过滤留 Step 3；封面解析与双层缓存留 Step 4。前端对空 covers/默认 status 有兜底，不破坏浏览。
 - **验证**：新脚本 `rust/parity/run_api_poster_parity.py` 双隔离库 **3/3**（cards / season_cards 全字段 + 计数；唯一标题 + 唯一 data_dir 绕开 Python 双层缓存）；增量门禁 20/20、Rust 全量无失败。
+
+### 16.16 看过的列表同步批次（任务 57 续，完成）
+- 新模块 `magic-app/src/sync_api.rs` 接入 `sync_watched_from_history` / `sync_watched_auto`：按 (作品, 季) 聚合 completed 播放记录为区间行，与既有行幂等合并；复用 `magic_core::{work_title_from_filename, episode_from_filename, strip_episode_suffix, clean_watched_title, season_key, sync_key}`。dispatch 覆盖约 **104** 方法名。
+- `sync_watched_auto` 复刻 8 秒节流 + `auto_sync_watched` 开关（进程内 `Mutex<Instant>`，对齐 api._AUTO_SYNC_AT）。
+- **明确边界**：旧库「每集一行」的 `_merge_playback_duplicates()` 未在 Step 1 复刻（返回 merged=0），面向干净库；如需历史兼容后续补 dedicated 迁移。
+- **验证**：新脚本 `rust/parity/run_api_sync_parity.py` 双隔离库 **3/3**（干净插入 / 已有区间扩展 / 整部 NULL 回填，对比返回值 + watched_list 全表）；增量门禁 20/20、Rust 全量无失败。

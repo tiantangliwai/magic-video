@@ -80,6 +80,11 @@ impl Api {
         if let Some(result) = super::poster_api::dispatch(&pctx, name, args) {
             return result;
         }
+        // 看过的列表 ← 播放记录同步。
+        let yctx = super::sync_api::SyncCtx::new(&self.data_dir);
+        if let Some(result) = super::sync_api::dispatch(&yctx, name, args) {
+            return result;
+        }
         match name {
             "get_app_info" => self.get_app_info(args),
             "get_settings" => self.get_settings(args),
