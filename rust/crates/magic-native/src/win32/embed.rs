@@ -18,6 +18,51 @@ pub fn as_long(value: i64) -> i32 {
     if v < 0x80000000 { v as i32 } else { (v as i64 - 0x1_0000_0000) as i32 }
 }
 
+/// CSS 矩形（JS 传入的 dict）→ 物理像素 [x, y, w, h]，对齐 embedded_player.rect_from_css。
+/// DPR 必须在 0.5..=4.0，否则回退 1.0；x/y 裁剪到 0..10000，w>=200/h>=150 且 <=10000。
+/// 非 dict / 数值非法 → DEFAULT_RECT。
+pub fn rect_from_css(rect: &serde_json::Value, dpr: Option<f64>) -> [i32; 4] {
+    let obj = match rect.as_object() {
+        Some(o) => o,
+        None => return DEFAULT_RECT,
+    };
+    let num = |names: &[&str]| -> Option<f64> {
+        for n in names {
+            if let Some(v) = obj.get(*n) {
+                if v.is_null() { continue; }
+                if let Some(n) = v.as_f64() { return Some(n); }
+                if let Some(s) = v.as_str() {
+                    if let Ok(n) = s.trim().parse::<f64>() { return Some(n); }
+                }
+            }
+        }
+        None
+    };
+    let scale = match dpr {
+        Some(d) if d >= 0.5 && d <= 4.0 => d,
+        _ => match num(&["dpr"]) {
+            Some(d) if d >= 0.5 && d <= 4.0 => d,
+            _ => 1.0,
+        },
+    };
+    let py_round = |x: f64| -> i64 {
+        // Python round：half-to-even。
+        let f = x.floor();
+        let frac = x - f;
+        if frac > 0.5 { f as i64 + 1 }
+        else if frac < 0.5 { f as i64 }
+        else { let i = f as i64; if i % 2 == 0 { i } else { i + 1 } }
+    };
+    let get = |names: &[&str], default: f64| -> f64 {
+        num(names).unwrap_or(default)
+    };
+    let x = py_round(get(&["x", "left"], 0.0) * scale).clamp(0, 10000) as i32;
+    let y = py_round(get(&["y", "top"], 0.0) * scale).clamp(0, 10000) as i32;
+    let w = py_round(get(&["w", "width"], 0.0) * scale).clamp(200, 10000) as i32;
+    let h = py_round(get(&["h", "height"], 0.0) * scale).clamp(150, 10000) as i32;
+    [x, y, w, h]
+}
+
 #[derive(Debug, Clone)]
 pub struct EmbedState {
     pub attached: bool,
@@ -227,4 +272,47 @@ pub fn status_locked() -> serde_json::Value {
         Err(_) => return json!({"attached": false}),
     };
     json!({"attached": guard.attached, "pot_hwnd": guard.pot_hwnd})
+}
+
+/// 线程安全的 sync（对齐 embedded_player.sync 的返回 dict）。
+pub fn sync_locked(rect: [i32; 4]) -> serde_json::Value {
+    let mut guard = match state().lock() {
+        Ok(g) => g,
+        Err(_) => return json!({"ok": false, "error": "当前没有内嵌播放器"}),
+    };
+    if !guard.attached || guard.pot_hwnd == 0 {
+        return json!({"ok": false, "error": "当前没有内嵌播放器"});
+    }
+    if !is_window(guard.pot_hwnd) {
+        let _ = detach(&mut guard);
+        return json!({"ok": false, "error": "播放器窗口已关闭"});
+    }
+    let (ok, attached) = sync(&mut guard, rect);
+    guard.rect = rect;
+    json!({"ok": ok, "hwnd": guard.pot_hwnd, "rect": rect, "attached": attached})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rect_from_css_scale_and_clamp() {
+        let r = rect_from_css(&json!({"x":100, "y":50, "w":300, "h":200}), Some(2.0));
+        assert_eq!(r, [200, 100, 600, 400]);
+        // w/h 低于下限被抬到 200/150
+        let r = rect_from_css(&json!({"x":-5, "y":0, "w":10, "h":10}), Some(1.0));
+        assert_eq!(r, [0, 0, 200, 150]);
+        // 非法 DPR 回退 1.0
+        let r = rect_from_css(&json!({"x":10, "y":10, "w":300, "h":200, "dpr":9}), None);
+        assert_eq!(r, [10, 10, 300, 200]);
+    }
+
+    #[test]
+    fn rect_from_css_invalid() {
+        assert_eq!(rect_from_css(&json!("bad"), None), DEFAULT_RECT);
+        assert_eq!(as_long(0x80000000u32 as i64), i32::MIN);
+        assert_eq!(as_long(0x40000000), 0x40000000i32);
+    }
 }

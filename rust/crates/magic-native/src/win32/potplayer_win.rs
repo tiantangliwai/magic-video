@@ -3,6 +3,7 @@
 use serde_json::json;
 
 pub const WM_USER: u32 = 0x0400;
+pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
 pub const SMTO_ABORTIFHUNG: u32 = 0x0002;
@@ -76,6 +77,14 @@ mod imp {
         if ok == 0 { 0 } else { result as i64 }
     }
 
+    /// 投递 POT_SET_PLAY_STATUS（WM_USER / 0x5007 / status_code）。
+    pub fn post_status(hwnd: isize, code: u32, lparam: isize) -> bool {
+        if hwnd == 0 { return false; }
+        unsafe {
+            PostMessageW(hwnd as *mut std::ffi::c_void, WM_USER, code as usize, lparam) != 0
+        }
+    }
+
     /// 投递按键：优先虚拟键命令，失败回退 WM_KEYDOWN/WM_KEYUP（带扫描码）。
     pub fn post_key(hwnd: isize, vk: u32) -> bool {
         if hwnd == 0 {
@@ -104,10 +113,45 @@ mod imp {
     pub fn find_window(_cached_hwnd: isize) -> isize { 0 }
     pub fn window_title(_hwnd: isize) -> String { String::new() }
     pub fn send(_hwnd: isize, _code: u32, _lparam: isize) -> i64 { 0 }
+    pub fn post_status(_hwnd: isize, _code: u32, _lparam: isize) -> bool { false }
     pub fn post_key(_hwnd: isize, _vk: u32) -> bool { false }
 }
 
-pub use imp::{find_window, post_key, send, window_title};
+pub use imp::{find_window, post_key, post_status, send, window_title};
+
+/// read_status：对齐 app/potplayer.py::read_status 的 10 键结构。
+/// 四次 Win32 往返：total/current/play_status + volume(healthy)。
+pub fn read_status(cached_hwnd: isize) -> serde_json::Value {
+    let hwnd = find_window(cached_hwnd);
+    if hwnd == 0 {
+        return json!({"available": false, "reason": "PotPlayer 未运行"});
+    }
+    let title = window_title(hwnd);
+    let total = send(hwnd, 0x5002, 0); // POT_GET_TOTAL_TIME
+    let position = send(hwnd, 0x5004, 0); // POT_GET_CURRENT_TIME
+    let state_code = send(hwnd, 0x5006, 0); // POT_GET_PLAY_STATUS
+    let volume = send(hwnd, 0x5000, 0); // POT_GET_VOLUME
+    let healthy = crate::potplayer::healthy(volume, state_code);
+    crate::potplayer::status_shape(&title, total, position, state_code, hwnd as i64, healthy)
+}
+
+/// 投递 WM_COMMAND 菜单命令（对齐 potplayer._post(target, WM_COMMAND, POT_CMD[name])）。
+pub fn post_command(hwnd: isize, cmd_id: u32) -> bool {
+    #[cfg(windows)]
+    {
+        if hwnd == 0 { return false; }
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                hwnd as *mut std::ffi::c_void, WM_COMMAND, cmd_id as usize, 0,
+            ) != 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, cmd_id);
+        false
+    }
+}
 
 pub fn find_result(cached_hwnd: isize) -> serde_json::Value {
     json!({"hwnd": find_window(cached_hwnd)})

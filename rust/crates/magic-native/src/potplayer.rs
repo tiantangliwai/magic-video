@@ -15,7 +15,46 @@ pub const POT_GET_CURRENT_TIME: i64 = 0x5004;
 pub const POT_SET_CURRENT_TIME: i64 = 0x5005;
 pub const POT_GET_PLAY_STATUS: i64 = 0x5006;
 pub const POT_SET_PLAY_STATUS: i64 = 0x5007;
+pub const POT_SET_PLAY_ORDER: i64 = 0x5008;
 pub const POT_SEND_VIRTUAL_KEY: i64 = 0x5010;
+pub const WM_COMMAND: i64 = 0x0111;
+pub const WM_KEYDOWN: i64 = 0x0100;
+pub const WM_KEYUP: i64 = 0x0101;
+pub const KEYUP_BITS: i64 = 0xC0000000;
+
+/// WM_COMMAND 菜单命令码（对齐 app/potplayer.py::POT_CMD）。
+pub const POT_CMD: &[(&str, i64)] = &[
+    ("play_pause", 10014), ("play", 20001), ("pause", 20000), ("stop", 20002),
+    ("prev", 10123), ("next", 10124),
+    ("volume_up", 10035), ("volume_down", 10036), ("toggle_mute", 10037),
+];
+
+pub fn pot_cmd(action: &str) -> i64 {
+    POT_CMD.iter().find(|(k, _)| *k == action).map(|(_, v)| *v).unwrap_or(0)
+}
+
+/// POT_SET_PLAY_STATUS 的通道 2 码：{play_pause:0, play:2, pause:1, stop:1}。
+pub fn status_code(action: &str) -> Option<i64> {
+    match action {
+        "play_pause" => Some(0),
+        "play" => Some(2),
+        "pause" | "stop" => Some(1),
+        _ => None,
+    }
+}
+
+/// _ACTION_TARGET：目标状态哨兵（play_pause=None, play=2, pause=1, stop=-1）。
+pub fn action_target(action: &str) -> Option<i64> {
+    match action {
+        "play_pause" => None,
+        "play" => Some(2),
+        "pause" => Some(1),
+        "stop" => Some(-1),
+        _ => return None,
+    }
+}
+
+pub const SPEED_PRESETS: &[f64] = &[1.0, 1.25, 1.5, 2.0];
 
 pub const VK_CODES: &[(&str, i64)] = &[
     ("SPACE", 0x20), ("ENTER", 0x0D), ("ESC", 0x1B), ("S", 0x53),
@@ -169,4 +208,28 @@ pub fn play_args(exe: &str, path: &str, position_ms: i64, use_current: bool) -> 
     }
     args.push("/autoplay".to_string());
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_constants() {
+        assert_eq!(WM_COMMAND, 0x0111);
+        assert_eq!(pot_cmd("play_pause"), 10014);
+        assert_eq!(pot_cmd("next"), 10124);
+        assert_eq!(pot_cmd("unknown"), 0);
+    }
+
+    #[test]
+    fn control_plan_mapping() {
+        assert_eq!(status_code("play_pause"), Some(0));
+        assert_eq!(status_code("play"), Some(2));
+        assert_eq!(status_code("stop"), Some(1));
+        assert_eq!(status_code("bogus"), None);
+        assert_eq!(action_target("stop"), Some(-1));
+        assert_eq!(action_target("play_pause"), None);
+        assert_eq!(SPEED_PRESETS, &[1.0, 1.25, 1.5, 2.0]);
+    }
 }

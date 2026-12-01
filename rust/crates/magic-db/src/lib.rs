@@ -266,6 +266,30 @@ pub fn execute(path: &str, sql: &str, params: &[Value]) -> Result<i64, String> {
     Ok(result)
 }
 
+/// 在一个 BEGIN IMMEDIATE 事务里顺序执行多条语句（对齐 Python db.session(immediate=True)）。
+/// 这是守护写进度防 SQLITE_BUSY_SNAPSHOT 的关键：先拿写锁再读再写，避免快照失效。
+/// statements: Vec<(sql, params)>；返回每条语句的 changes 之和。
+pub fn transaction_immediate(path: &str, statements: &[(String, Vec<Value>)]) -> Result<i64, String> {
+    let result = retry(|| {
+        let mut conn = connect(path)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let mut total = 0i64;
+        for (sql, params) in statements {
+            let p = sql_params(params)?;
+            total += tx
+                .prepare(sql)
+                .and_then(|mut stmt| stmt.execute(params_from_iter(p.iter())))
+                .map_err(|e| e.to_string())? as i64;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(total)
+    })?;
+    WRITE_COUNT.fetch_add(1, Ordering::SeqCst);
+    Ok(result)
+}
+
 pub fn executemany(path: &str, sql: &str, payload: &[Vec<Value>]) -> Result<i64, String> {
     let result = retry(|| {
         let conn = connect(path)?;

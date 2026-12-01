@@ -1,0 +1,380 @@
+//! Magic Video —— 零 Python 运行时的 Rust 主程序。
+//! 原生窗口 tao + WebView2(wry)，复用 web/ 现有 HTML UI，JS bridge 走 IPC。
+
+mod api;
+mod bridge;
+mod config;
+mod cover_api;
+mod service_api;
+mod system_api;
+mod write_api;
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use api::Api;
+use config::Layout;
+use tao::{
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    platform::windows::WindowExtWindows,
+    window::WindowBuilder,
+};
+use wry::{
+    http::{Request, Response},
+    WebViewBuilder,
+};
+
+/// IPC handler → 主循环的事件：需要在持有 webview 的线程里 eval JS。
+enum UserEvent {
+    EvalScript(String),
+    ApplyTheme(bool),
+}
+
+/// 软件主题态（对应 theme_native._DARK）：建窗前置位，供 API/标题栏读取。
+static DARK_THEME: AtomicBool = AtomicBool::new(false);
+
+fn main() -> wry::Result<()> {
+    // 子命令分支（对应 run.py:56-70）：自检先行；守护/远程服务稍后迁（任务 55/56）。
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--selftest") {
+        return run_selftest();
+    }
+    if args.iter().any(|a| a == "--daemon") {
+        return run_daemon_entry();
+    }
+    if args.iter().any(|a| a == "--remote-server") {
+        return run_remote_entry();
+    }
+    if args.iter().any(|a| a == "--api-parity") {
+        return run_api_parity();
+    }
+
+    // 单实例：重复启动只激活已有窗口后退出，绝不初始化第二个 WebView2。
+    if !magic_native::win32::instance::guard() {
+        eprintln!("[magic-video] 已有实例运行，激活后退出");
+        return Ok(());
+    }
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let data_override = std::env::var("MAGIC_VIDEO_DATA_DIR").unwrap_or_default();
+    let portable = exe_dir.join("portable.txt").exists();
+    // 资源根覆盖：源码版验证时 exe 在 target/debug 下，需要指向项目根；打包版不设则用 exe 目录。
+    let res_override = std::env::var("MAGIC_VIDEO_RES_DIR").unwrap_or_default();
+    let resource_dir = if res_override.is_empty() { exe_dir.clone() } else { PathBuf::from(res_override) };
+    let mut layout = Layout::resolve(true, &exe_dir, &data_override, portable);
+    layout.resource_dir = resource_dir;
+    let layout = Arc::new(layout);
+    let theme = std::env::var("MAGIC_VIDEO_THEME").unwrap_or_else(|_| "light".to_string());
+    let is_dark = magic_native::theme::is_dark(Some(&theme));
+    DARK_THEME.store(is_dark, Ordering::Relaxed);
+    let web_dir = Arc::new(layout.web_dir());
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let window = WindowBuilder::new()
+        .with_title("Magic Video")
+        .with_inner_size(tao::dpi::LogicalSize::new(1180.0, 780.0))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(960.0, 620.0))
+        .build(&event_loop)
+        .expect("创建主窗口失败");
+
+    // 窗口 HWND 就绪后、显示前同步原生标题栏（对应 main.py::sync_native_theme_before_show）。
+    // Rust 直连 HWND，无需 Python 的 EnumWindows+反射补丁；失败静默降级。
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd();
+        let _ = magic_native::win32::dwm::apply(hwnd, is_dark);
+    }
+
+    let theme_proxy = proxy.clone();
+    let api = Arc::new(Api::new(layout.resource_dir.clone(), layout.data_dir.clone())
+        .with_theme_sink(Arc::new(move |dark| {
+            let _ = theme_proxy.send_event(UserEvent::ApplyTheme(dark));
+        })));
+    let init_script = bridge::init_script().to_string();
+    let wdir = Arc::clone(&web_dir);
+
+    let builder = WebViewBuilder::new()
+        .with_initialization_script(init_script)
+        .with_custom_protocol("mv".into(), move |_id, request| {
+            serve_web(&wdir, request)
+        })
+        .with_url(format!("mv://localhost/index.html?theme={}", theme))
+        .with_ipc_handler({
+            let api = Arc::clone(&api);
+            let proxy: EventLoopProxy<UserEvent> = proxy.clone();
+            move |request: Request<String>| {
+                if let Some(req) = bridge::parse_request(request.body()) {
+                    let (ok, value) = api.dispatch(&req.name, &req.args);
+                    let script = bridge::resolve_script(req.id, ok, &value);
+                    let _ = proxy.send_event(UserEvent::EvalScript(script));
+                }
+            }
+        });
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
+    let webview = builder.build(&window)?;
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::EvalScript(script)) => {
+                let _ = webview.evaluate_script(&script);
+            }
+            Event::UserEvent(UserEvent::ApplyTheme(dark)) => {
+                DARK_THEME.store(dark, Ordering::Relaxed);
+                #[cfg(windows)]
+                {
+                    let hwnd = window.hwnd();
+                    let _ = magic_native::win32::dwm::apply(hwnd, dark);
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+/// 自定义协议：把 mv://localhost/<path> 映射到 web/ 目录，防目录穿越。
+fn serve_web(web_dir: &Path, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let uri = request.uri();
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let file = safe_join(web_dir, path);
+    let (mime, body) = match file.and_then(|p| std::fs::read(&p).ok()) {
+        Some(bytes) => (mime_for(path), bytes),
+        None => (
+            "text/plain; charset=utf-8".to_string(),
+            format!("404 Not Found: {path}").into_bytes(),
+        ),
+    };
+    Response::builder()
+        .header(wry::http::header::CONTENT_TYPE, mime)
+        .status(200)
+        .body(Cow::Owned(body))
+        .unwrap()
+}
+
+fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
+    let mut out = base.to_path_buf();
+    for part in Path::new(rel).components() {
+        match part {
+            std::path::Component::Normal(p) => out.push(p),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn mime_for(path: &str) -> String {
+    let ext = Path::new(path).extension().and_then(|s| s.to_str()).unwrap_or("");
+    match ext {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "woff" | "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
+/// Api 对拍入口：stdin 逐行 JSON {name,args}，stdout 逐行 {ok,value}。
+/// 供 parity 脚本在隔离库上验证 Rust Api 与 Python Api 返回一致。
+fn run_api_parity() -> wry::Result<()> {
+    use std::io::{self, BufRead, Write};
+    let data_override = std::env::var("MAGIC_VIDEO_DATA_DIR").unwrap_or_default();
+    let data_dir = PathBuf::from(if data_override.is_empty() { "D:/magicvideo" } else { &data_override });
+    let api = api::Api::new(PathBuf::from("."), data_dir);
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = match line { Ok(l) => l, Err(_) => break };
+        if line.trim().is_empty() { continue; }
+        let req: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => { let _ = writeln!(out, "{{}}"); continue; }
+        };
+        let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let args = req.get("args").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let (ok, value) = api.dispatch(name, &args);
+        let result = serde_json::json!({ "ok": ok, "value": value });
+        let _ = writeln!(out, "{}", serde_json::to_string(&result).unwrap());
+    }
+    Ok(())
+}
+
+/// 打包版自检（对齐 run.py::_selftest）：检查资源与数据目录，写 selftest.json。
+fn run_selftest() -> wry::Result<()> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let data_override = std::env::var("MAGIC_VIDEO_DATA_DIR").unwrap_or_default();
+    let res_override = std::env::var("MAGIC_VIDEO_RES_DIR").unwrap_or_default();
+    let portable = exe_dir.join("portable.txt").exists();
+    let mut layout = Layout::resolve(true, &exe_dir, &data_override, portable);
+    if !res_override.is_empty() {
+        layout.resource_dir = PathBuf::from(res_override);
+    }
+    let checks = serde_json::json!({
+        "web_index": layout.web_dir().join("index.html").is_file(),
+        "dictionary": layout.resource_dir.join("app").join("data").join("aliases_builtin.json").is_file(),
+        "database": layout.db_path().is_file(),
+        "webview2": magic_native::win32::is_windows(),
+    });
+    let ok = checks.as_object().unwrap().values().all(|v| v.as_bool().unwrap_or(false));
+    let report = serde_json::json!({
+        "ok": ok,
+        "version": env!("CARGO_PKG_VERSION"),
+        "frozen": true,
+        "resource_dir": layout.resource_dir.to_string_lossy(),
+        "data_dir": layout.data_dir.to_string_lossy(),
+        "checks": checks,
+        "backend": "rust",
+    });
+    let _ = std::fs::create_dir_all(&layout.data_dir);
+    let path = layout.data_dir.join("selftest.json");
+    if let Ok(text) = serde_json::to_string_pretty(&report) {
+        let _ = std::fs::write(&path, text);
+    }
+    println!("{}", serde_json::to_string(&report).unwrap());
+    Ok(())
+}
+
+/// 守护入口：对齐 app/daemon.py::run_daemon —— 互斥体 → init_db → watcher 轮询 → 常驻。
+fn run_daemon_entry() -> wry::Result<()> {
+    use magic_watcher::{Status, Watcher};
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+    use std::thread;
+    use std::time::Duration;
+
+    if !magic_native::win32::instance::acquire_daemon() {
+        return Ok(());
+    }
+
+    // 数据目录解析（守护进程不继承 GUI 覆盖，仍读取 MAGIC_VIDEO_DATA_DIR / portable）。
+    let exe_dir = std::env::current_exe()
+        .ok().and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let data_override = std::env::var("MAGIC_VIDEO_DATA_DIR").unwrap_or_default();
+    let portable = exe_dir.join("portable.txt").exists();
+    let layout = Layout::resolve(true, &exe_dir, &data_override, portable);
+    let db_path = layout.db_path().to_string_lossy().to_string();
+
+    // 默认设置（对齐 config.DEFAULTS 的关键项；INSERT OR IGNORE 幂等）。
+    let mut defaults = HashMap::new();
+    for (k, v) in [
+        ("poll_interval_sec", "3"), ("complete_percent", "90"),
+        ("min_resume_percent", "5"), ("ignore_seconds_at_start", "30"),
+        ("ignore_percent_at_end", "8"), ("recording_enabled", "1"),
+        ("auto_sync_watched", "1"), ("daemon_auto_start", "1"),
+    ] {
+        defaults.insert(k.to_string(), v.to_string());
+    }
+    if let Err(e) = magic_db::init_db(&db_path, &defaults) {
+        eprintln!("[daemon] init_db 失败：{e}");
+        return Ok(());
+    }
+
+    let mut watcher = Watcher::new(db_path.clone());
+    let stop = watcher.stop_handle();
+    let mut active_file: Option<i64> = None;
+    let mut cached_hwnd: isize = 0;
+
+    // Ctrl+C / 退出信号：置 stop，让循环自己收尾（写 ended_at）。
+    let stop_ctrlc = stop.clone();
+    let _ = ctrlc_handler(move || { stop_ctrlc.store(true, Ordering::Relaxed); });
+
+    // 心跳：主窗口通过 settings.daemon_heartbeat 判断守护存活（三进程只通过库通信）。
+    let _ = magic_db::set_setting(&db_path, "daemon_stop_request", "0");
+    let heart = |value: &str| {
+        let _ = magic_db::set_setting(&db_path, "daemon_heartbeat", value);
+    };
+    eprintln!("[daemon] watcher 启动，db={}", db_path);
+    while !stop.load(Ordering::Relaxed) {
+        // 主窗口请求停止：置 stop 让循环收尾。
+        let stop_req = magic_db::get_int(&db_path, "daemon_stop_request", 0, &defaults).unwrap_or(0);
+        if stop_req == 1 { stop.store(true, Ordering::Relaxed); break; }
+        heart(&format!("{}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()));
+        let interval = magic_db::get_int(&db_path, "poll_interval_sec", 3, &defaults).unwrap_or(3).max(1) as u64;
+        let recording = magic_db::get_int(&db_path, "recording_enabled", 1, &defaults).unwrap_or(1);
+        if recording == 0 {
+            let _ = watcher.close_session();
+            active_file = None;
+        } else {
+            let status_json = magic_native::win32::potplayer_win::read_status(cached_hwnd);
+            if let Some(status) = Status::from_json(&status_json) {
+                cached_hwnd = status_json.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+                // media_name → file_id（优先中文名/推断名/文件名精确匹配）。
+                let file_id = resolve_media_id(&db_path, &status.media_name);
+                match file_id {
+                    Some(fid) if Some(fid) != active_file => {
+                        let _ = watcher.close_session();
+                        if watcher.open_session(fid, &status).is_ok() {
+                            active_file = Some(fid);
+                        }
+                    }
+                    Some(_) => { if let Err(e) = watcher.write_progress(&status) { watcher.last_error = e; } }
+                    None => { let _ = watcher.close_session(); active_file = None; }
+                }
+            } else {
+                let _ = watcher.close_session();
+                active_file = None;
+            }
+        }
+        // 可中断等待：stop 一置位立即退出，不等满一轮。
+        for _ in 0..interval * 10 {
+            if stop.load(Ordering::Relaxed) { break; }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = watcher.close_session();
+    let _ = magic_db::set_setting(&db_path, "daemon_heartbeat", "0");
+    eprintln!("[daemon] watcher 退出");
+    Ok(())
+}
+
+/// media_name → media_files.id：精确匹配 title_cn/title_guess/filename（去扩展名）。
+fn resolve_media_id(db_path: &str, media_name: &str) -> Option<i64> {
+    if media_name.is_empty() { return None; }
+    let stem = std::path::Path::new(media_name).file_stem().and_then(|s| s.to_str()).unwrap_or(media_name);
+    let rows = magic_db::rows(
+        db_path,
+        "SELECT id FROM media_files WHERE title_cn=? OR title_guess=? OR filename=? OR filename=? LIMIT 1",
+        &[serde_json::json!(media_name), serde_json::json!(media_name),
+          serde_json::json!(media_name), serde_json::json!(stem)],
+    ).ok()?;
+    rows.first().and_then(|r| r.get("id")).and_then(|v| v.as_i64())
+}
+
+/// Ctrl+C 处理：用 signal-hook 不可用时的轮询兜底（这里仅注册一次空实现，主循环已靠 stop 信号）。
+fn ctrlc_handler<F: Fn() + Send + 'static>(_f: F) -> Result<(), ()> {
+    // TODO(task 58)：打包版接 signal-hook 或 Win32 SetConsoleCtrlHandler。
+    // 当前主循环靠托盘/父进程置 stop；守护无托盘时由进程退出自然结束。
+    Ok(())
+}
+
+/// 远程服务入口占位：任务 56 迁移 HTTP 服务后接入。
+fn run_remote_entry() -> wry::Result<()> {
+    eprintln!("[magic-video] --remote-server: 远程服务迁移中（任务 56），当前空转退出");
+    Ok(())
+}

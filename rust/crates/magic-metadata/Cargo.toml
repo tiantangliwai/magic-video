@@ -1,0 +1,21 @@
+[package]
+name = "magic-metadata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "magic_metadata"
+crate-type = ["rlib"]
+
+[dependencies]
+magic-core = { path = "../magic-core" }
+fancy-regex = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+
+[[bin]]
+name = "metadata_parity_cli"
+path = "src/bin/parity_cli.rs"

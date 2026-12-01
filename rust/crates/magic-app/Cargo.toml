@@ -1,0 +1,28 @@
+[package]
+name = "magic-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "magic-video"
+path = "src/main.rs"
+
+[dependencies]
+magic-blacklist = { path = "../magic-blacklist" }
+magic-db = { path = "../magic-db" }
+magic-media = { path = "../magic-media" }
+magic-metadata = { path = "../magic-metadata" }
+magic-native = { path = "../magic-native" }
+magic-service = { path = "../magic-service" }
+magic-sites = { path = "../magic-sites" }
+magic-tree = { path = "../magic-tree" }
+magic-watchlist = { path = "../magic-watchlist" }
+magic-watcher = { path = "../magic-watcher" }
+image = "0.25"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+tao = "0.38"
+wry = "0.58"

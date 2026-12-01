@@ -1,0 +1,456 @@
+//! JS bridge 的 Api：复刻 app/api.py 暴露给前端的方法契约。
+//! 采用逐批迁移：已实现的方法走具体 handler，未实现的返回结构化错误（不静默）。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+/// 主题切换回调：由 main.rs 注入，把 DWM 写入 marshal 到事件循环线程。
+pub type ThemeSink = Arc<dyn Fn(bool) + Send + Sync>;
+
+pub struct Api {
+    version: String,
+    resource_dir: PathBuf,
+    data_dir: PathBuf,
+    theme_sink: Option<ThemeSink>,
+}
+
+impl Api {
+    pub fn new(resource_dir: PathBuf, data_dir: PathBuf) -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            resource_dir,
+            data_dir,
+            theme_sink: None,
+        }
+    }
+
+    pub fn with_theme_sink(mut self, sink: ThemeSink) -> Self {
+        self.theme_sink = Some(sink);
+        self
+    }
+
+    /// 路由入口：返回 (ok, value)。value 在 ok=false 时是错误字符串/错误体。
+    pub fn dispatch(&self, name: &str, args: &[Value]) -> (bool, Value) {
+        // 只读方法：直接调用 magic-service 纯 Rust 实现（不经 .pyd）。
+        let ctx = super::service_api::DbCtx::new(&self.data_dir);
+        if let Some(result) = super::service_api::dispatch(&ctx, name, args) {
+            return result;
+        }
+        // 写方法：watchlist CRUD 等。
+        let wctx = super::write_api::WriteCtx::new(&self.data_dir);
+        if let Some(result) = super::write_api::dispatch(&wctx, name, args) {
+            return result;
+        }
+        // 系统/播放器方法。
+        let sctx = super::system_api::SystemCtx::new(&self.resource_dir, &self.data_dir);
+        if let Some(result) = super::system_api::dispatch(&sctx, name, args) {
+            return result;
+        }
+        match name {
+            "get_app_info" => self.get_app_info(args),
+            "get_settings" => self.get_settings(args),
+            "set_theme" => self.set_theme(args),
+            "sync_native_theme" => self.sync_native_theme(args),
+            "autostart_status" => self.autostart_status(args),
+            "player_bindings" => self.player_bindings(args),
+            "player_speed" => self.player_speed(args),
+            "player_control" => self.player_control(args),
+            "play_file" | "play_external" => self.play_file(args),
+            "embed_status" => self.embed_status(args),
+            "embed_sync" => self.embed_sync(args),
+            "embed_stop" => self.embed_stop(args),
+            "open_bluetooth_settings" => self.open_bluetooth_settings(args),
+            "daemon_running" => self.daemon_running(args),
+            "start_daemon" => self.start_daemon(args),
+            "stop_daemon" => self.stop_daemon(args),
+            "ensure_daemon_auto_start" => self.ensure_daemon_auto_start(args),
+            "cover_data_uris" => self.cover_data_uris(args),
+            "cover_is_manual" => self.cover_is_manual(args),
+            "cover_status" => self.cover_status(args),
+            "set_cover" => self.set_cover(args),
+            "clear_cover" => self.clear_cover(args),
+            other => (false, Value::String(format!("未实现的方法：{}", other))),
+        }
+    }
+
+    fn get_app_info(&self, _args: &[Value]) -> (bool, Value) {
+        // 对齐 app/api.py::get_app_info（去 db_path/python 等敏感项）。
+        (true, json!({
+            "version": self.version,
+            "app_name": "Magic Video",
+            "backend": "rust",
+            "theme": if super::DARK_THEME.load(std::sync::atomic::Ordering::Relaxed) { "dark" } else { "light" },
+            "ok": true,
+        }))
+    }
+
+    fn get_settings(&self, _args: &[Value]) -> (bool, Value) {
+        // P0：补齐 autostart 字段；完整 settings 待 magic-db 接入（任务 57）。
+        let exe = std::env::current_exe().unwrap_or_default();
+        let exe_str = exe.to_string_lossy();
+        let cmd = magic_native::runtime::autostart_command(true, &exe_str, "", "");
+        let status = magic_native::win32::registry::status_result(&cmd);
+        (true, json!({
+            "ok": true,
+            "settings": {
+                "autostart_enabled": status.get("enabled").cloned().unwrap_or(Value::Bool(false)),
+                "autostart_command": status.get("command").cloned().unwrap_or(Value::Null),
+            },
+            "_pending": "full settings require magic-db (task 57)",
+        }))
+    }
+
+    fn set_theme(&self, args: &[Value]) -> (bool, Value) {
+        let raw = args.first().and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        if raw != "light" && raw != "dark" {
+            return (false, json!({"ok": false, "error": "主题只支持 light / dark"}));
+        }
+        let dark = raw == "dark";
+        if let Some(sink) = &self.theme_sink {
+            sink(dark);
+        }
+        (true, json!({"ok": true, "theme": raw}))
+    }
+
+    fn sync_native_theme(&self, _args: &[Value]) -> (bool, Value) {
+        let dark = super::DARK_THEME.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(sink) = &self.theme_sink {
+            sink(dark);
+        }
+        (true, json!({"ok": true, "theme": if dark { "dark" } else { "light" }}))
+    }
+
+    fn autostart_status(&self, _args: &[Value]) -> (bool, Value) {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let exe_str = exe.to_string_lossy();
+        let cmd = magic_native::runtime::autostart_command(true, &exe_str, "", "");
+        let status = magic_native::win32::registry::status_result(&cmd);
+        (true, status)
+    }
+
+    // ---- 播放器控制（任务 55）----
+
+    fn db_path(&self) -> PathBuf { self.data_dir.join("library.db") }
+
+    fn potplayer_exe(&self) -> String {
+        let path = self.db_path().to_string_lossy().to_string();
+        let defaults = std::collections::HashMap::new();
+        magic_db::get_setting(&path, "potplayer_path", None, &defaults)
+            .ok().flatten()
+            .unwrap_or_else(|| r"D:\tool\DAUM\PotPlayer\PotPlayerMini64.exe".to_string())
+    }
+
+    fn player_bindings(&self, _args: &[Value]) -> (bool, Value) {
+        let bindings: serde_json::Map<String, Value> = magic_native::potplayer::DEFAULT_KEY_BINDINGS
+            .iter().map(|(k, v)| (k.to_string(), Value::String(v.to_string()))).collect();
+        (true, json!({"ok": true, "bindings": bindings}))
+    }
+
+    fn player_speed(&self, args: &[Value]) -> (bool, Value) {
+        let target = args.first().and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let path = self.db_path().to_string_lossy().to_string();
+        let step_raw = magic_db::get_setting(&path, "speed_step", None, &std::collections::HashMap::new()).ok().flatten();
+        let step = magic_native::potplayer::speed_step(step_raw.as_deref());
+        let plan = magic_native::potplayer::speed_plan(target, step);
+        let ok = plan.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        (ok, plan)
+    }
+
+    /// control 三通道：WM_COMMAND → POT_SET_PLAY_STATUS → 模拟按键，每条发后复查状态。
+    fn player_control(&self, args: &[Value]) -> (bool, Value) {
+        use magic_native::potplayer as pot;
+        use magic_native::win32::potplayer_win as win;
+        let action = args.first().and_then(|v| v.as_str()).unwrap_or("");
+        let hwnd = win::find_window(0);
+        if hwnd == 0 {
+            return (false, json!({"ok": false, "error": "指令没有送出去（播放器窗口可能已关闭）"}));
+        }
+        let before = win::send(hwnd, pot::POT_GET_PLAY_STATUS as u32, 0);
+        let want = pot::action_target(action);
+        if let Some(target) = want {
+            if before == target {
+                return (true, json!({"ok": true, "action": action, "state": before, "via": "already"}));
+            }
+        }
+        // 通道 1：WM_COMMAND
+        let cmd = pot::pot_cmd(action);
+        let mut via = "";
+        if cmd != 0 && win::post_command(hwnd, cmd as u32) {
+            via = "command";
+        }
+        // 通道 2：POT_SET_PLAY_STATUS
+        if via.is_empty() {
+            if let Some(code) = pot::status_code(action) {
+                if win::post_status(hwnd, pot::POT_SET_PLAY_STATUS as u32, code as isize) {
+                    via = "status";
+                }
+            }
+        }
+        // 通道 3：模拟按键（play_pause/stop 有默认键位）
+        if via.is_empty() && matches!(action, "play_pause" | "stop") {
+            let key = pot::binding(action, None);
+            if let Some((_, vk)) = pot::VK_CODES.iter().find(|(k, _)| *k == key) {
+                if win::post_key(hwnd, *vk as u32) { via = "key"; }
+            }
+        }
+        if via.is_empty() {
+            return (false, json!({"ok": false, "error": "指令没有送出去（播放器窗口可能已关闭）"}));
+        }
+        // 复查状态（最多 5 次 × 40ms）
+        let mut state = before;
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(40));
+            state = win::send(hwnd, pot::POT_GET_PLAY_STATUS as u32, 0);
+            if let Some(t) = want { if state == t { break; } }
+        }
+        let ok = match want { Some(t) => state == t, None => true };
+        (ok, json!({"ok": ok, "action": action, "state": state, "via": via}))
+    }
+
+    /// 起播：拼参数 → Popen → 挂蓝牙结果。这里用 std::process::Command 替代 subprocess.Popen。
+    fn play_file(&self, args: &[Value]) -> (bool, Value) {
+        use magic_native::potplayer as pot;
+        let path = args.first().and_then(|v| v.as_str()).unwrap_or("");
+        let position_ms = args.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
+        let exe = self.potplayer_exe();
+        if !std::path::Path::new(&exe).exists() {
+            return (false, json!({"ok": false, "error": format!("找不到 PotPlayer：{}", exe)}));
+        }
+        if !std::path::Path::new(path).exists() {
+            return (false, json!({"ok": false, "error": format!("视频文件不存在：{}", path)}));
+        }
+        let argv = pot::play_args(&exe, path, position_ms, true);
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        match cmd.spawn() {
+            Ok(_) => {
+                // 蓝牙挂接：默认名空=禁用，静默不影响起播（符合项目铁律）。
+                let bt = self.bluetooth_probe();
+                (true, json!({"ok": true, "args": argv, "bluetooth": bt}))
+            }
+            Err(e) => (false, json!({"ok": false, "error": e.to_string()})),
+        }
+    }
+
+    fn bluetooth_probe(&self) -> Value {
+        // COM 枚举待任务 56 落地；当前按「默认名空=禁用」静默降级。
+        let path = self.db_path().to_string_lossy().to_string();
+        let name = magic_db::get_setting(&path, "bluetooth_speaker_name", None, &std::collections::HashMap::new())
+            .ok().flatten().unwrap_or_default();
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            json!({"status": "disabled", "device": "", "message": "", "action": ""})
+        } else {
+            json!({"status": "error", "device": "", "message": "蓝牙设备检测不可用：COM 枚举待迁移", "action": ""})
+        }
+    }
+
+    fn embed_status(&self, _args: &[Value]) -> (bool, Value) {
+        let mut v = magic_native::win32::embed::status_locked();
+        if let Some(obj) = v.as_object_mut() {
+            let path = self.db_path().to_string_lossy().to_string();
+            let enabled = magic_db::get_int(&path, "embed_player", 1, &std::collections::HashMap::new()).unwrap_or(1);
+            obj.insert("enabled".to_string(), json!(enabled));
+        }
+        (true, json!({"ok": true, "status": v}))
+    }
+
+    fn embed_sync(&self, args: &[Value]) -> (bool, Value) {
+        let rect = args.first().cloned().unwrap_or(json!({}));
+        let physical = magic_native::win32::embed::rect_from_css(&rect, None);
+        let v = magic_native::win32::embed::sync_locked(physical);
+        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+        (ok, v)
+    }
+
+    fn embed_stop(&self, _args: &[Value]) -> (bool, Value) {
+        let v = magic_native::win32::embed::detach_locked();
+        (true, v)
+    }
+
+    fn open_bluetooth_settings(&self, _args: &[Value]) -> (bool, Value) {
+        #[cfg(windows)]
+        {
+            match std::process::Command::new("cmd").args(["/c", "start", "ms-settings:bluetooth"]).spawn() {
+                Ok(_) => (true, json!({"ok": true})),
+                Err(e) => (false, json!({"ok": false, "error": e.to_string()})),
+            }
+        }
+        #[cfg(not(windows))]
+        { (false, json!({"ok": false, "error": "仅 Windows 支持"})) }
+    }
+
+    // ---- 封面本地闭环（任务 56）----
+
+    fn cover_dir(&self) -> PathBuf { self.data_dir.join("covers") }
+    fn assets_cover_dir(&self) -> PathBuf { self.resource_dir.join("assets").join("covers") }
+    fn thumbs_dir(&self) -> PathBuf { self.data_dir.join("thumbs") }
+
+    fn cover_data_uris(&self, args: &[Value]) -> (bool, Value) {
+        let titles: Vec<String> = args.first()
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        let db = self.db_path().to_string_lossy().to_string();
+        let uris = super::cover_api::data_uris(&titles, &db, &self.cover_dir(), &self.assets_cover_dir(), &self.thumbs_dir());
+        (true, json!({"ok": true, "uris": uris}))
+    }
+
+    fn cover_is_manual(&self, args: &[Value]) -> (bool, Value) {
+        let title = args.first().and_then(|v| v.as_str()).unwrap_or("");
+        let name = magic_media::covers::manual_filename(title);
+        let is_manual = self.cover_dir().join(&name).is_file();
+        (true, json!({"ok": true, "manual": is_manual}))
+    }
+
+    fn cover_status(&self, _args: &[Value]) -> (bool, Value) {
+        let cached = std::fs::read_dir(self.cover_dir()).ok()
+            .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.path().is_file()).count())
+            .unwrap_or(0);
+        (true, json!({"ok": true, "running": false, "cached": cached, "done": 0, "failed": 0}))
+    }
+
+    fn set_cover(&self, args: &[Value]) -> (bool, Value) {
+        let title = args.first().and_then(|v| v.as_str()).unwrap_or("").trim();
+        let image_arg = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
+        let key_title = magic_media::covers::season_key(title);
+        if key_title.is_empty() {
+            return (false, json!({"ok": false, "error": "作品名为空"}));
+        }
+        let bytes = match super::cover_api::read_image_arg(image_arg) {
+            Ok(b) => b,
+            Err(e) => return (false, json!({"ok": false, "error": e})),
+        };
+        let (ok, why) = super::cover_api::validate_image_bytes(&bytes);
+        if !ok { return (false, json!({"ok": false, "error": why})); }
+        let dest = self.cover_dir().join(magic_media::covers::cache_filename(&key_title));
+        if let Err(e) = std::fs::create_dir_all(self.cover_dir()).and_then(|_| std::fs::write(&dest, &bytes)) {
+            return (false, json!({"ok": false, "error": format!("写入封面失败：{e}")}));
+        }
+        // subjects 记录 source=manual（对齐 save_cover_record，并解除墓碑）
+        let db = self.db_path().to_string_lossy().to_string();
+        let now = magic_db::now();
+        let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        // subjects.title_cn 只有普通 INDEX（非 UNIQUE），不能用 ON CONFLICT；先 UPDATE 再 INSERT。
+        let updated = magic_db::execute(&db,
+            "UPDATE subjects SET cover_local=?, source='manual', updated_at=? \
+             WHERE title_cn=? AND source='manual'",
+            &[json!(name), json!(now), json!(title)]).unwrap_or(0);
+        if updated == 0 {
+            let _ = magic_db::execute(&db,
+                "INSERT INTO subjects(title_cn, cover_local, source, created_at) VALUES (?,?,'manual',?)",
+                &[json!(title), json!(name), json!(now)]);
+        }
+        super::cover_api::mark_cleared(&db, &magic_media::covers::manual_marker(title), false);
+        (true, json!({"ok": true, "file": name, "title": key_title, "size": bytes.len(), "source": "manual"}))
+    }
+
+    fn clear_cover(&self, args: &[Value]) -> (bool, Value) {
+        let title = args.first().and_then(|v| v.as_str()).unwrap_or("");
+        let marker = magic_media::covers::manual_marker(title);
+        if marker.is_empty() {
+            return (false, json!({"ok": false, "error": "作品名为空"}));
+        }
+        let name = magic_media::covers::manual_filename(title);
+        let db = self.db_path().to_string_lossy().to_string();
+        // 铁律：DB 零 DELETE（subjects 无 deleted_at 列），用清空 source/cover_local 标记失效。
+        let _ = magic_db::execute(&db,
+            "UPDATE subjects SET source='', cover_local='', updated_at=? WHERE source='manual' AND cover_local=?",
+            &[json!(magic_db::now()), json!(name)]);
+        let dest = self.cover_dir().join(&name);
+        if dest.is_file() { let _ = std::fs::remove_file(&dest); }
+        super::cover_api::mark_cleared(&db, &marker, true);
+        (true, json!({"ok": true}))
+    }
+
+    // ---- 守护进程管理（心跳标记，替代 psutil 进程枚举）----
+
+    fn daemon_heartbeat(&self) -> i64 {
+        let path = self.db_path().to_string_lossy().to_string();
+        magic_db::get_int(&path, "daemon_heartbeat", 0, &std::collections::HashMap::new()).unwrap_or(0)
+    }
+
+    fn now_secs() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_secs() as i64
+    }
+
+    fn daemon_running(&self, _args: &[Value]) -> (bool, Value) {
+        let hb = self.daemon_heartbeat();
+        let running = hb > 0 && Self::now_secs() - hb <= 6;
+        if running { (true, json!({"running": true, "heartbeat": hb})) }
+        else { (true, json!({"running": false})) }
+    }
+
+    fn start_daemon(&self, _args: &[Value]) -> (bool, Value) {
+        if self.daemon_heartbeat() > 0 && Self::now_secs() - self.daemon_heartbeat() <= 6 {
+            return (true, json!({"ok": true, "already": true}));
+        }
+        let exe = std::env::current_exe();
+        let exe = match exe { Ok(e) => e, Err(e) => return (false, json!({"ok": false, "error": e.to_string()})) };
+        match std::process::Command::new(exe).arg("--daemon").spawn() {
+            Ok(child) => (true, json!({"ok": true, "pid": child.id()})),
+            Err(e) => (false, json!({"ok": false, "error": e.to_string()})),
+        }
+    }
+
+    fn stop_daemon(&self, _args: &[Value]) -> (bool, Value) {
+        let path = self.db_path().to_string_lossy().to_string();
+        let running = self.daemon_heartbeat() > 0 && Self::now_secs() - self.daemon_heartbeat() <= 6;
+        let _ = magic_db::set_setting(&path, "daemon_stop_request", "1");
+        (true, json!({"ok": true, "stopped": if running { 1 } else { 0 }}))
+    }
+
+    fn ensure_daemon_auto_start(&self, _args: &[Value]) -> (bool, Value) {
+        let path = self.db_path().to_string_lossy().to_string();
+        let enabled = magic_db::get_int(&path, "daemon_auto_start", 1, &std::collections::HashMap::new()).unwrap_or(1);
+        if enabled != 1 {
+            return (true, json!({"ok": true, "started": false, "disabled": true}));
+        }
+        if self.daemon_heartbeat() > 0 && Self::now_secs() - self.daemon_heartbeat() <= 6 {
+            return (true, json!({"ok": true, "started": false, "already": true}));
+        }
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(e) => return (true, json!({"ok": false, "started": false, "error": e.to_string()})),
+        };
+        match std::process::Command::new(exe).arg("--daemon").spawn() {
+            Ok(_) => (true, json!({"ok": true, "started": true})),
+            Err(e) => (true, json!({"ok": false, "started": false, "error": e.to_string()})),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn resource_dir(&self) -> &PathBuf { &self.resource_dir }
+    #[allow(dead_code)]
+    pub fn data_dir(&self) -> &PathBuf { &self.data_dir }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_known_and_unknown() {
+        let api = Api::new(PathBuf::from("D:/app"), PathBuf::from("D:/data"));
+        let (ok, v) = api.dispatch("get_app_info", &[]);
+        assert!(ok);
+        assert_eq!(v["backend"], "rust");
+        let (ok, v) = api.dispatch("no_such_method", &[]);
+        assert!(!ok);
+        assert!(v.as_str().unwrap().contains("未实现"));
+    }
+
+    #[test]
+    fn set_theme_validation() {
+        let api = Api::new(PathBuf::from("D:/app"), PathBuf::from("D:/data"));
+        let (ok, _) = api.dispatch("set_theme", &[Value::String("blue".into())]);
+        assert!(!ok);
+        let (ok, v) = api.dispatch("set_theme", &[Value::String(" DARK ".into())]);
+        assert!(ok);
+        assert_eq!(v["theme"], "dark");
+    }
+}

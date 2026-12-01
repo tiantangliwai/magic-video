@@ -550,3 +550,43 @@ python run_changed_tests.py                    # 增量门禁 424/424
 全程单隔离库 + db_guard + 冻结 now，绝不碰 `D:/magicvideo/library.db`。
 
 **剩余批次**：B 类 get_poster_wall 的完整卡片聚合（147 行内联，强依赖树 + 封面 IO + watched 匹配 + 双缓存，方法已有 20s 缓存且瓶颈在封面解析非 SQL）留 Python sidecar；其主体行 `media_wall_rows` 已 Rust 化并通过双重 parity，作为与 page/tree 共享 `media_filters` 的能力基线，暂不接入生产代理（整段内联逻辑抽出 helper 的回归风险 > 收益）。get_continue_watching / get_completed / get_media_files_page / get_media_tree 的主体已 Rust 化（树 / 缓存 / 封面解析 helper 留 Python，封面筛选分支降级 Python）；C 类真机 / GUI / 网络方法（播放控制、蓝牙、进程起停、Everything、在线刮削、文件对话框）保留 Python sidecar。A 类只读 DB 方法（除写方法 parity 外）已全部覆盖。
+
+---
+
+## 16. 零 Python 运行时改造（2026-12-01 起，用户明确要求）
+
+> 用户要求「不要保留 Python sidecar，全量变更」——目标升级为**零 Python 运行时**：主入口、GUI 容器、系统交互、网络、封面/缓存、聚合逻辑、打包与测试全部迁 Rust。PotPlayer 闭源调用与蓝牙 A2DP 系统限制仍在，但调用方全部改为 Rust，不再有 Python 进程参与。
+
+### 16.1 主程序骨架（任务 53，完成）
+- 新 crate `magic-app`（tao 0.38 + wry 0.58 + WebView2 Runtime 158 已装），复用 `web/` 现有 UI；JS bridge shim 让 `window.pywebview.api[name](...)` 走 IPC → Rust `Api::dispatch`，app.js **零改动**。
+- 自定义协议 `mv://localhost/index.html?theme=...` 加载本地资源并保留首屏主题 query。
+- 真机验证：窗口启动、标题正确、WebView 初始化、单实例 guard（重复启动立即退出）全部通过。
+
+### 16.2 P0 系统层（任务 54，完成）
+- magic-native win32 接入 main.rs 启动流程：单实例（修 OnceLock guard bug）、子命令 `--selftest/--daemon/--remote-server/--api-parity`、DWM 标题栏主题直连、autostart 状态、registry whitespace parity 修复。
+- native parity 237/237，增量门禁全绿。
+
+### 16.3 播放器/守护层（任务 55，完成可验证部分）
+- magic-native 补 potplayer 常量/control_plan、embed.rect_from_css；新 crate `magic-watcher`（四阈值 + 防回退 + completed 只增 + 会话管理 + `transaction_immediate` 事务）。
+- `--daemon` 入口：init_db + watcher 轮询 + 心跳写 settings + stop_request 检测；Api 守护启停用心跳标记替代 psutil 进程枚举（符合「三进程只通过库通信」铁律）。
+- 端到端测试：进度落库/防回退/completed 只增/会话 ended_at 全绿；真机守护常驻 + 心跳验证通过。
+- **未完成真机切片**：托盘 UI（tray-icon）、蓝牙 COM 枚举/SetDefaultDevice（当前默认名空=禁用，静默降级）。
+
+### 16.4 网络/封面/元数据（任务 56，完成主体）
+- `magic-media`（封面纯逻辑）：parity **131/131**。
+- `cover_api.rs`：缩略图 data URI（mtime_ns+size 缓存、LANCZOS3→400px JPEG q80）、validate、local_cover、墓碑、set/clear_cover。踩坑：subjects 无 deleted_at 列，clear 用 UPDATE source=''；title_cn 非 UNIQUE，set 用先 UPDATE 再 INSERT。
+- `magic-metadata`（Bangumi）：normalize/strip_season/season_hint/Index(lookup_local)/lookup_season + online 状态机（CfgCache 3s/Throttle 5s 上限/Breaker 429 暂停+其它熔断/缓存三态）+ ureq 3 fetcher。parity **123/123**。
+- `magic-sites`（AGE/Seeduck HTML 解析唯一层）：parity **35/35**。
+- 远程服务（709 行）+ 辅助模块（obsidian/snapshot/everything/subtitles/transcoder 2600 行）拆到任务 59，依赖 Api 全量完成后做。
+
+### 16.5 Api 全量方法（任务 57，进行中）
+- 前端契约盘点：静态 `call()` **110** + 2 个动态调用（`get_media_files_page`/`get_media_tree`）= **112** 方法；api.py 公开 127 方法；remote_server 白名单 52（READ 28 / WRITE 24）。
+- 架构：magic-app 直接以 rlib 依赖调用 magic-service / magic-watchlist / magic-tree / magic-metadata / magic-sites / magic-blacklist，**不经 .pyd、不需 Python 运行时**。按职责拆 4 个模块：`service_api.rs`（只读 16）、`write_api.rs`（watchlist CRUD + 进度标记 12）、`system_api.rs`（播放器/快进/安全 open_url/远程进程 9）、`api.rs`（P0 已接 23 个含封面闭环）。当前 dispatch 覆盖约 **58 个方法名**。
+- 关键补齐：`get_media_tree` 用 magic-service 主体行 → magic_tree::build_tree → 黑名单分组剪枝 + total_all/matched/directories；`get_media_files_page` 补 versions/matched/directories；`get_continue_watching` 补 work_title（直接从 series 树 group.files 的 `id` 字段建映射）。
+- **Api 端到端 parity 16/16 全绿**（`rust/parity/run_api_parity.py`，隔离库造数据对比 Python Api 与 Rust dispatch，含树/分页/继续观看）。踩坑：树节点文件 id 字段是 `id` 非 `file_id`；get_watch_stats 时间戳秒级漂移需归一化到小时。
+- 剩余约 54 方法：GUI 对话框（choose_*，需 wry 文件对话框）、网络抓取（web_search/rematch_all/everything_*）、备份 IO（export/import）、辅助模块（obsidian/snapshot/subtitles）、`get_poster_wall` 卡片聚合（147 行，最后做）。
+
+### 16.6 验证状态
+- cargo test --workspace 全绿；magic-app 13 单测、magic-metadata 9、magic-sites 3、magic-watcher 4、magic-native 4、magic-db 2。
+- 增量门禁 `run_changed_tests.py` **16/16**；compileall + node --check 全绿。
+- parity 汇总：native 237/237、media 131/131、metadata 123/123、sites 35/35、api 16/16。

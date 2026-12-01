@@ -20,24 +20,28 @@ mod imp {
         FindWindowW, SetForegroundWindow, ShowWindow,
     };
 
-    // 进程生命周期内持有；OnceLock 保证只抢一次。
-    static HELD: OnceLock<isize> = OnceLock::new();
-    static DAEMON_HELD: OnceLock<isize> = OnceLock::new();
+    // 进程生命周期内持有句柄（提前 CloseHandle 会让互斥体失效）。
+    // 同时记住「本次是否抢到」：Python 每次都重新 CreateMutexW，但已抢到的进程
+    // 重复调用必须仍返回 true；失败那次也必须记住 false，不能因 slot 已 set 就误判可启动。
+    static HELD: OnceLock<(isize, bool)> = OnceLock::new();
+    static DAEMON_HELD: OnceLock<(isize, bool)> = OnceLock::new();
 
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    fn acquire_mutex(name: &str, slot: &'static OnceLock<isize>) -> bool {
-        if slot.get().is_some() {
-            // 已在本进程抢过：互斥体仍持有，重复调用视为已有实例之外的语义不重复抢。
-            return true;
+    fn acquire_mutex(name: &str, slot: &'static OnceLock<(isize, bool)>) -> bool {
+        if let Some((_, acquired)) = slot.get() {
+            return *acquired;
         }
         let w = wide(name);
         let handle: HANDLE = unsafe { CreateMutexW(std::ptr::null(), 0, w.as_ptr()) };
-        let _ = slot.set(handle as isize);
         let err = unsafe { GetLastError() };
-        err != ERROR_ALREADY_EXISTS
+        let acquired = err != ERROR_ALREADY_EXISTS;
+        // handle 无论成功失败都保活：失败时它指向已有互斥体，持有它无副作用；
+        // 关键是记住 acquired，避免重复调用误判。
+        let _ = slot.set((handle as isize, acquired));
+        acquired
     }
 
     pub fn acquire() -> bool {

@@ -1,0 +1,14 @@
+[package]
+name = "magic-watcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "magic_watcher"
+crate-type = ["rlib"]
+
+[dependencies]
+magic-db = { path = "../magic-db" }
+serde_json = "1"

@@ -43,8 +43,8 @@ mod imp {
         }
         let units: Vec<u16> = buf.chunks_exact(2).take(size as usize / 2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let s = String::from_utf16_lossy(&units);
-        // 值非空才算启用（对齐 Python bool(value)）。
-        if s.trim().is_empty() { None } else { Some(s) }
+        // 对齐 Python bool(value)：只有空串为 False，纯空格 " " 仍算启用。
+        if s.is_empty() { None } else { Some(s) }
     }
 
     pub fn is_enabled() -> bool {
