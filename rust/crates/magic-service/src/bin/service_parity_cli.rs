@@ -66,6 +66,20 @@ fn run_op(v: &Value) -> Value {
                 arg_i64(v, "page", 1), arg_i64(v, "size", 200), covered.as_deref(),
             )
         }
+        "media_tree_rows" => {
+            let options = v.get("options").cloned().unwrap_or_else(|| json!({}));
+            let covered = v.get("covered_ids").and_then(Value::as_array).map(|a| {
+                a.iter().filter_map(Value::as_i64).collect::<Vec<_>>()
+            });
+            magic_service::media_tree_rows(&db, &options, &pref, &state, covered.as_deref())
+        }
+        "media_wall_rows" => {
+            let options = v.get("options").cloned().unwrap_or_else(|| json!({}));
+            let covered = v.get("covered_ids").and_then(Value::as_array).map(|a| {
+                a.iter().filter_map(Value::as_i64).collect::<Vec<_>>()
+            });
+            magic_service::media_wall_rows(&db, &options, &pref, &state, covered.as_deref())
+        }
         other => json!({"error": format!("unknown op: {}", other)}),
     }
 }

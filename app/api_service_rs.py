@@ -8,6 +8,8 @@
   树依赖的 _attach_work_titles / _completed_followups 仍走 Python）
 - get_media_files_page（_media_filters + 主体 SQL + blacklist + 分页元数据走 Rust；
   缓存 / _attach_versions / 树 / 封面解析仍走 Python）
+- get_media_tree（_media_filters + 主体 SQL + blacklist 走 Rust；
+  树构建 / 剪枝 / 双缓存 / 目录 / work_labels 仍走 Python）
 
 默认（未设 MAGIC_RS_SERVICE）调用 ``patch`` 是个 no-op，生产零影响。
 设置 MAGIC_RS_SERVICE=1 且 magic_service.pyd 存在时才替换；.pyd 缺失自动降级。
@@ -29,7 +31,7 @@ if os.environ.get("MAGIC_RS_SERVICE") == "1":
     try:
         from . import magic_service as _candidate
 
-        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "media_files_page_rows"):
+        if hasattr(_candidate, "get_stats") and hasattr(_candidate, "media_tree_rows"):
             _rust = _candidate
     except (ImportError, OSError):
         _rust = None
@@ -155,6 +157,41 @@ def patch(api_cls) -> None:
         result["directories"] = self._directory_options()
         return api_mod._cache_put(cache_key, result)
 
+    def get_media_tree(self, options=None):
+        import json as _json
+        from . import api as api_mod
+        from . import library_tree as _tree
+        opt = options or {}
+        opt_json = _json.dumps(opt, sort_keys=True, ensure_ascii=False)
+        cache_key = ("tree", opt_json, api_mod._db_signature())
+        cached = api_mod._cache_get(cache_key)
+        if cached is not None:
+            return cached
+        view_fp = (opt_json, api_mod._view_fingerprint())
+        disk = api_mod._view_cache_get("tree", view_fp)
+        if disk is not None:
+            return api_mod._cache_put(cache_key, disk)
+        # 封面筛选依赖树 + 封面解析 IO，降级 Python 原路径
+        if str(opt.get("match_state") or "").strip().lower() in ("with_cover", "no_cover"):
+            return _ORIGINAL.get("get_media_tree")(self, options)
+        rows = list(_rust.media_tree_rows(
+            _path(), opt, str(db.get_setting("title_lang_pref", "cn") or "cn"),
+            _state(), None,
+        ))
+        directories = self._directory_options()
+        tree = _tree.build_tree(rows, str(opt.get("mode") or "series"), directories, self._work_labels())
+        groups = self._prune_blacklisted_groups(tree.get("groups") or [])
+        if len(groups) != len(tree.get("groups") or []):
+            tree = {**tree, "groups": groups}
+        result = {
+            "ok": True, **tree,
+            "total_all": int(db.scalar("SELECT COUNT(*) FROM media_files") or 0),
+            "matched": self._matched_count(),
+            "directories": directories,
+        }
+        api_mod._view_cache_put("tree", view_fp, result)
+        return api_mod._cache_put(cache_key, result)
+
     for name, fn in [
         ("get_versions", get_versions),
         ("get_stats", get_stats),
@@ -170,6 +207,7 @@ def patch(api_cls) -> None:
         ("get_completed", get_completed),
         ("get_continue_watching", get_continue_watching),
         ("get_media_files_page", get_media_files_page),
+        ("get_media_tree", get_media_tree),
     ]:
         _ORIGINAL[name] = getattr(api_cls, name, None)
         setattr(api_cls, name, fn)

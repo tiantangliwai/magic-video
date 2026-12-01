@@ -323,6 +323,53 @@ for options, page, size in [
                   "page": page, "size": size})
     check(f"media_files_page_rows({options},{page},{size})", py, rs)
 
+# media_tree_rows：下沉部分（_media_filters + 固定 SELECT + blacklist），树构建留 Python。
+def _tree_py(options):
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        opt = options or {}
+        where, params = api_mod.Api._media_filters(opt)
+        rows = db.rows(
+            "SELECT f.id, f.dir_id, f.path, f.filename, f.size, f.title_raw, "
+            "f.title_guess, f.title_cn, f.match_by, f.season_no, f.episode_no, f.year, "
+            f"f.status, f.deleted_at, {api_mod._display_title_expr()} AS display_title, "
+            "p.position_ms, p.percent, p.completed, p.last_played_at "
+            "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id "
+            "WHERE " + where + " ORDER BY f.filename COLLATE NOCASE ASC, f.id ASC",
+            tuple(params),
+        )
+        return blacklist.filter_rows(rows)
+
+for options in [{}, {"keyword": "芙莉莲"}, {"match_state": "matched"},
+                {"match_state": "unmatched"}, {"sort": "name", "keyword": "mkv"},
+                {"directory_id": 1}, {"keyword": "%"}]:
+    py = _tree_py(options)
+    rs = run_cli({**COMMON, "op": "media_tree_rows", "options": options})
+    check(f"media_tree_rows({options})", py, rs)
+
+# media_wall_rows：下沉部分（_media_filters + 固定列集 SELECT + blacklist），树/封面留 Python。
+def _wall_py(options):
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        opt = options or {}
+        where, params = api_mod.Api._media_filters(opt)
+        rows = db.rows(
+            "SELECT f.id, f.dir_id, f.path, f.filename, f.title_raw, f.title_guess, "
+            "f.title_cn, f.match_by, f.season_no, f.episode_no, f.deleted_at, "
+            f"{api_mod._display_title_expr()} AS display_title, "
+            "p.position_ms, p.percent, p.completed, p.last_played_at "
+            "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id "
+            "WHERE " + where + " ORDER BY f.filename COLLATE NOCASE ASC, f.id ASC",
+            tuple(params),
+        )
+        return blacklist.filter_rows(rows)
+
+for options in [{}, {"keyword": "芙莉莲"}, {"match_state": "matched"},
+                {"source": "local"}, {"sort": "name", "keyword": "mkv"}]:
+    py = _wall_py(options)
+    rs = run_cli({**COMMON, "op": "media_wall_rows", "options": options})
+    check(f"media_wall_rows({options})", py, rs)
+
 # get_directories（走 scanner.list_directories → db.rows）
 from app import scanner
 with mock.patch.object(config, "DB_PATH", DB):

@@ -241,6 +241,48 @@ for options, page, size in [
     check(f"media_files_page_rows({options},{page},{size})", py,
           rs.media_files_page_rows(DB, options, "cn", state, page, size, None))
 
+# media_tree_rows：下沉部分对照
+def _tree_py(options):
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        opt = options or {}
+        where, params = api_mod.Api._media_filters(opt)
+        rows = db.rows(
+            "SELECT f.id, f.dir_id, f.path, f.filename, f.size, f.title_raw, "
+            "f.title_guess, f.title_cn, f.match_by, f.season_no, f.episode_no, f.year, "
+            f"f.status, f.deleted_at, {api_mod._display_title_expr()} AS display_title, "
+            "p.position_ms, p.percent, p.completed, p.last_played_at "
+            "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id "
+            "WHERE " + where + " ORDER BY f.filename COLLATE NOCASE ASC, f.id ASC",
+            tuple(params),
+        )
+        return blacklist.filter_rows(rows)
+
+for options in [{}, {"keyword": "芙莉莲"}, {"match_state": "matched"}, {"sort": "name"}]:
+    check(f"media_tree_rows({options})", _tree_py(options),
+          rs.media_tree_rows(DB, options, "cn", state, None))
+
+# media_wall_rows：下沉部分对照
+def _wall_py(options):
+    with mock.patch.object(config, "DB_PATH", DB):
+        blacklist._CLAUSE_CACHE.clear()
+        opt = options or {}
+        where, params = api_mod.Api._media_filters(opt)
+        rows = db.rows(
+            "SELECT f.id, f.dir_id, f.path, f.filename, f.title_raw, f.title_guess, "
+            "f.title_cn, f.match_by, f.season_no, f.episode_no, f.deleted_at, "
+            f"{api_mod._display_title_expr()} AS display_title, "
+            "p.position_ms, p.percent, p.completed, p.last_played_at "
+            "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id "
+            "WHERE " + where + " ORDER BY f.filename COLLATE NOCASE ASC, f.id ASC",
+            tuple(params),
+        )
+        return blacklist.filter_rows(rows)
+
+for options in [{}, {"keyword": "芙莉莲"}, {"match_state": "matched"}, {"source": "local"}]:
+    check(f"media_wall_rows({options})", _wall_py(options),
+          rs.media_wall_rows(DB, options, "cn", state, None))
+
 from app import scanner, metadata
 with mock.patch.object(config, "DB_PATH", DB):
     check("get_directories()", scanner.list_directories(), rs.get_directories(DB))

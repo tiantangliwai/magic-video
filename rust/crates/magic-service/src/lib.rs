@@ -874,3 +874,59 @@ pub fn media_files_page_rows(
         "page": page, "page_size": size, "pages": pages, "from": first, "to": last,
     })
 }
+
+// ============================================================================
+// media_tree_rows —— 剧集树视图的主体行查询
+// ============================================================================
+// 复用 media_filters；SELECT 固定列集（非 f.*），固定排序，不分页。
+// 树构建 / 分组剪枝 / 目录 / work_labels / 双缓存留 Python 代理层。
+
+/// `get_media_tree` 的主体行：过滤 + 固定列集 + 固定排序。返回裸行数组。
+pub fn media_tree_rows(
+    db_path: &str,
+    options: &Value,
+    pref: &str,
+    state: &BlacklistState,
+    covered_ids: Option<&[i64]>,
+) -> Value {
+    let (where_sql, params) = media_filters(options, pref, state, covered_ids);
+    let expr = display_title_expr(pref);
+    let sql = format!(concat!(
+        "SELECT f.id, f.dir_id, f.path, f.filename, f.size, f.title_raw, ",
+        "f.title_guess, f.title_cn, f.match_by, f.season_no, f.episode_no, f.year, ",
+        "f.status, f.deleted_at, {expr} AS display_title, ",
+        "p.position_ms, p.percent, p.completed, p.last_played_at ",
+        "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id ",
+        "WHERE {where_sql} ORDER BY f.filename COLLATE NOCASE ASC, f.id ASC"
+    ), expr = expr, where_sql = where_sql);
+    let rows = query_rows(db_path, &sql, &params);
+    Value::Array(magic_blacklist::filter_rows(&rows, &magic_blacklist::filter_default_keys(), state))
+}
+
+// ============================================================================
+// media_wall_rows —— 剧集墙视图的主体行查询
+// ============================================================================
+// 复用 media_filters；列集比 tree 版少（无 size/year/status），固定排序，不分页。
+// 树 / 封面 / watched 匹配 / 卡片聚合 / 双缓存留 Python 代理层。
+
+/// `get_poster_wall` 的主体行：过滤 + 固定列集 + 固定排序。返回裸行数组。
+pub fn media_wall_rows(
+    db_path: &str,
+    options: &Value,
+    pref: &str,
+    state: &BlacklistState,
+    covered_ids: Option<&[i64]>,
+) -> Value {
+    let (where_sql, params) = media_filters(options, pref, state, covered_ids);
+    let expr = display_title_expr(pref);
+    let sql = format!(concat!(
+        "SELECT f.id, f.dir_id, f.path, f.filename, f.title_raw, f.title_guess, ",
+        "f.title_cn, f.match_by, f.season_no, f.episode_no, f.deleted_at, ",
+        "{expr} AS display_title, ",
+        "p.position_ms, p.percent, p.completed, p.last_played_at ",
+        "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id ",
+        "WHERE {where_sql} ORDER BY f.filename COLLATE NOCASE ASC, f.id ASC"
+    ), expr = expr, where_sql = where_sql);
+    let rows = query_rows(db_path, &sql, &params);
+    Value::Array(magic_blacklist::filter_rows(&rows, &magic_blacklist::filter_default_keys(), state))
+}
