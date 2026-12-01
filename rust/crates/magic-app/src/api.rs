@@ -65,6 +65,11 @@ impl Api {
         if let Some(result) = super::misc_api::dispatch(&mctx, name, args) {
             return result;
         }
+        // 目录 / 重定位 / 全量备份。
+        let ioctx = super::io_api::IoCtx::new(&self.data_dir);
+        if let Some(result) = super::io_api::dispatch(&ioctx, name, args) {
+            return result;
+        }
         match name {
             "get_app_info" => self.get_app_info(args),
             "get_settings" => self.get_settings(args),

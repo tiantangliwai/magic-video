@@ -233,6 +233,40 @@ pub fn row(path: &str, sql: &str, params: &[Value]) -> Result<Option<HashMap<Str
     Ok(rows(path, sql, params)?.into_iter().next())
 }
 
+/// 单连接显式读事务里顺序执行多条 SELECT（对齐 backup.export_to_json 的
+/// `conn.execute("BEGIN")` → 10 表 SELECT → `COMMIT`），保证所有表读同一 WAL 快照。
+pub fn snapshot_rows(
+    path: &str,
+    sqls: &[String],
+) -> Result<Vec<Vec<HashMap<String, Value>>>, String> {
+    retry(|| {
+        let conn = connect(path)?;
+        conn.execute_batch("BEGIN").map_err(|e| e.to_string())?;
+        let mut all = Vec::new();
+        for sql in sqls {
+            let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+            let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let mapped = stmt
+                .query_map([], |r| {
+                    let mut row = HashMap::new();
+                    for (i, name) in columns.iter().enumerate() {
+                        let value: SqlValue = r.get(i)?;
+                        row.insert(name.clone(), from_sql(value));
+                    }
+                    Ok(row)
+                })
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for item in mapped {
+                out.push(item.map_err(|e| e.to_string())?);
+            }
+            all.push(out);
+        }
+        conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+        Ok(all)
+    })
+}
+
 pub fn scalar(path: &str, sql: &str, params: &[Value]) -> Result<Value, String> {
     retry(|| {
         let conn = connect(path)?;
@@ -288,6 +322,30 @@ pub fn transaction_immediate(path: &str, statements: &[(String, Vec<Value>)]) ->
     })?;
     WRITE_COUNT.fetch_add(1, Ordering::SeqCst);
     Ok(result)
+}
+
+/// 与 transaction_immediate 相同，但返回每条语句各自的 `changes()` 数。
+/// 对齐 Python `conn.total_changes` 差值：INSERT OR IGNORE 时跳过冲突行不算写入。
+pub fn transaction_changes(
+    path: &str,
+    statements: &[(String, Vec<Value>)],
+) -> Result<Vec<i64>, String> {
+    retry(|| {
+        let mut conn = connect(path)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let mut per = Vec::new();
+        for (sql, params) in statements {
+            let p = sql_params(params)?;
+            let affected = tx.prepare(sql)
+                .and_then(|mut stmt| stmt.execute(params_from_iter(p.iter())))
+                .map_err(|e| e.to_string())? as i64;
+            per.push(affected);
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(per)
+    })
 }
 
 pub fn executemany(path: &str, sql: &str, payload: &[Vec<Value>]) -> Result<i64, String> {
@@ -374,6 +432,15 @@ pub fn all_settings(path: &str, defaults: &HashMap<String, Value>) -> Result<Has
         }
     }
     Ok(merged)
+}
+
+/// 表实际列名（对齐 backup._table_columns 的 PRAGMA table_info）。
+pub fn table_columns(path: &str, table: &str) -> Result<Vec<String>, String> {
+    let rows = rows(path, &format!("PRAGMA table_info({table})"), &[])?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .collect())
 }
 
 pub fn checkpoint(path: &str, mode: &str) {

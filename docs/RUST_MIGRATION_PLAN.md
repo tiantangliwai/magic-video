@@ -630,3 +630,10 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - **杂项方法** `magic-app/src/misc_api.rs` 接入 4 个 DB/轻量 IO 方法：`dismiss_missing`（软忽略缺失，负数/小数 ID 过滤对齐 Python `isdigit()`）、`diagnose_library`（目录可达性 + 缺失统计，纯读）、`list_backups`（DATA_DIR/backups 下 JSON，按 mtime 倒序，chrono 格式化）、`watched_folders`（复用 `magic_watchlist::match_files` + `magic_native::fileops::is_safe_directory` 向上回退 2 层）。dispatch 覆盖约 **93** 方法名。
 - **验证**：`rust/parity/run_api_misc_parity.py` 双隔离库 **5/5**；旧 parity 不回归（导入 8/8、写 14/14、读 16/16）；增量门禁 **81/81**；cargo workspace 全绿；`magic-app` 20/20。
 - 剩余（任务 57）：`preview_import*` / `import_alias_file` / `rematch_all`（在线匹配）、`get_poster_wall` 卡片聚合、`choose_*` 文件对话框、Everything / 备份 / Obsidian / 字幕 / 改名传播（rename_work / update_watched）等，以及任务 59 远程服务。
+
+### 16.13 目录/重定位/全量备份批次（任务 57 续，完成）
+- 新模块 `magic-app/src/io_api.rs` 接入 6 个方法：`add_directory` / `remove_directory` / `preview_relocate` / `apply_relocate` / `export_backup` / `import_backup(merge,overwrite)`。dispatch 覆盖约 **99** 方法名。
+- **magic-db 新 API**：`snapshot_rows()`（单连接 BEGIN + 多表 SELECT + COMMIT，对齐备份的 WAL 快照语义）、`table_columns()`（PRAGMA table_info）、`transaction_changes()`（逐语句 `changes()`，对齐 Python `conn.total_changes` 差值，修复 `INSERT OR IGNORE` 冲突行误计为 inserted）。
+- **坑**：`PRAGMA busy_timeout=...` 不能放进 `transaction_immediate` 的语句列表——rusqlite `execute()` 遇到会返回结果集的 PRAGMA 报 `Execute returned results`；`connect()` 已统一设 busy_timeout，无需重复。
+- **验证**：新脚本 `rust/parity/run_api_io_parity.py` 双隔离库 **11/11**（含 overwrite 清 10 表、自动备份、逐表 inserted/skipped）；旧 parity 不回归（杂项 11/11、导入 8/8、写 14/14、读 16/16）；增量门禁 26/26、Rust 全量无失败。
+- 剩余（任务 57）：在线匹配三方法（`preview_import*` / `import_alias_file` / `rematch_all`）、`get_poster_wall` 卡片聚合、Everything 两方法、字幕/Obsidian/snapshot/导出四件套、`scan_now`/`get_last_scan`（在线+线程）、改名传播（`rename_work`/`update_watched`），以及任务 59 远程服务。
