@@ -155,7 +155,7 @@ fn attach_work_titles(rows: &mut [Value], mapping: &std::collections::HashMap<i6
 }
 
 /// 完整 series 树：magic-service 主体行 → magic-tree.build_tree → 补齐元数据。
-fn build_series_tree(ctx: &DbCtx) -> Value {
+pub fn build_series_tree(ctx: &DbCtx) -> Value {
     let opt = json!({"mode": "series"});
     let rows = magic_service::media_tree_rows(&ctx.path, &opt, &ctx.pref, &ctx.state, None);
     let row_values: Vec<Value> = rows.as_array().cloned().unwrap_or_default();

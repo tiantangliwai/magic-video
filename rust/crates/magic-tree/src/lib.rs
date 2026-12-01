@@ -9,4 +9,4 @@ mod tree;
 
 pub use model::{py_str, Directory, Row};
 pub use text::{clean_cn_key, episode_of, folder_label, norm_title, season_of};
-pub use tree::{build_tree, directory_tree, series_tree};
+pub use tree::{build_tree, directory_tree, file_order, series_tree};

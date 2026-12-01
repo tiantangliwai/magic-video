@@ -59,6 +59,12 @@ CASES = [
     ("diagnose_library", [], None),
     ("watched_folders", [], None),
     ("list_backups", [], None),
+    ("set_embed_player", [True], None),
+    ("set_embed_player", ["0"], None),
+    ("player_adjacent", [1, "next"], None),
+    ("player_adjacent", [2, "prev"], None),
+    ("player_adjacent", [999, "next"], None),
+    ("player_adjacent", ["x", "next"], None),
 ]
 
 

@@ -6,6 +6,8 @@
 //! PostMessageW / PyCaw COM）依赖真实桌面环境，留作需真机手测的后续切片。
 pub mod bluetooth;
 pub mod constants;
+#[cfg(windows)]
+pub mod dialog;
 pub mod fileops;
 pub mod potplayer;
 pub mod runtime;

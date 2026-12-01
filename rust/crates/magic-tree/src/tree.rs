@@ -73,7 +73,7 @@ fn playing(item: &Row) -> bool {
     !completed(item) && int_or(&item.position_ms, 0) > 0
 }
 
-fn file_order(item: &Row) -> (i64, i64, i64, String, i64) {
+pub fn file_order(item: &Row) -> (i64, i64, i64, String, i64) {
     let season = item.tree_season.unwrap_or(0);
     let ep = item.tree_episode;
     (

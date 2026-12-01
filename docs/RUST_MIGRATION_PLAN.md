@@ -623,3 +623,10 @@ python run_changed_tests.py                    # 增量门禁 424/424
   - `read_import_file` 对齐 Python `Path.read_text()` 的 universal newlines，把 CRLF / CR 归一成 LF（首轮 parity 因此不一致）。
 - **验证**：新脚本 `rust/parity/run_api_import_parity.py` 双隔离库 **8/8**（返回值 + watched_list / name_alias 最终内容）；旧 parity 不回归：写 14/14、读 16/16；cargo workspace **49/49**。
 - 剩余（任务 57）：`preview_import*` 在线匹配、`rematch_all` / `import_alias_file`（在线重刮）、`get_poster_wall` 卡片聚合、`choose_*` 文件对话框、Everything / 备份 / Obsidian / 字幕等辅助模块，以及任务 59 远程服务。
+
+### 16.12 parity 隔离硬闸 + 杂项 DB/IO 方法批次（任务 57 续，完成）
+- **事故背景与根治**：发现用户真实库 `D:/magicvideo/library.db` 的 `watched_list` 被历史 parity 种子 SQL（`DELETE FROM watched_list`）清空。根因是 `tests/db_guard.py` 把「import 时刻的 `config.DB_PATH`」当真实库保护；脚本在 import 前改 env 后，守卫固定的是隔离库，真实库反而不设防。用户决定**暂不恢复数据**，先加固。
+- **硬闸** `rust/parity/_guard.py`：独立事实源，不依赖 import 时 config。启动即校验数据目录必须落在 `<项目>/data/_*` 或临时目录含 `parity` 的子目录，否则 `SystemExit`；patch `sqlite3.connect`，任何名为 `library.db` 且不在隔离目录的连接直接 `AssertionError`。三个 Api parity 脚本（读/写/导入）+ 杂项脚本的主进程与子进程全部接入。新增 `tests/test_parity_guard.py` 静态守护（4 用例），`run_changed_tests.py` 补映射。
+- **杂项方法** `magic-app/src/misc_api.rs` 接入 4 个 DB/轻量 IO 方法：`dismiss_missing`（软忽略缺失，负数/小数 ID 过滤对齐 Python `isdigit()`）、`diagnose_library`（目录可达性 + 缺失统计，纯读）、`list_backups`（DATA_DIR/backups 下 JSON，按 mtime 倒序，chrono 格式化）、`watched_folders`（复用 `magic_watchlist::match_files` + `magic_native::fileops::is_safe_directory` 向上回退 2 层）。dispatch 覆盖约 **93** 方法名。
+- **验证**：`rust/parity/run_api_misc_parity.py` 双隔离库 **5/5**；旧 parity 不回归（导入 8/8、写 14/14、读 16/16）；增量门禁 **81/81**；cargo workspace 全绿；`magic-app` 20/20。
+- 剩余（任务 57）：`preview_import*` / `import_alias_file` / `rematch_all`（在线匹配）、`get_poster_wall` 卡片聚合、`choose_*` 文件对话框、Everything / 备份 / Obsidian / 字幕 / 改名传播（rename_work / update_watched）等，以及任务 59 远程服务。

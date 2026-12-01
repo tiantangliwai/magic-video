@@ -315,12 +315,134 @@ fn watched_folders(ctx: &MiscCtx) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// set_embed_player(enabled) —— 内嵌播放器开关（纯 DB 写）
+// ---------------------------------------------------------------------------
+fn set_embed_player(ctx: &MiscCtx, args: &[Value]) -> Value {
+    let enabled = match args.get(0) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64() == Some(1),
+        Some(Value::String(s)) => matches!(s.as_str(), "1" | "true" | "on"),
+        _ => false,
+    };
+    let wanted = if enabled { 1 } else { 0 };
+    let _ = magic_db::set_setting(&ctx.db_path, "embed_player", &wanted.to_string());
+    json!({"ok": true, "enabled": wanted != 0})
+}
+
+// ---------------------------------------------------------------------------
+// player_adjacent(file_id, direction) —— 剧集树里求相邻集（纯逻辑）
+// ---------------------------------------------------------------------------
+fn collect_tree_files(node: &Value, out: &mut Vec<Value>) {
+    if let Some(files) = node.get("files").and_then(|v| v.as_array()) {
+        out.extend(files.iter().cloned());
+    }
+    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+        for child in children {
+            collect_tree_files(child, out);
+        }
+    }
+}
+
+/// Python `a or b or c`：取第一个非空字符串，全空返回 Null。
+fn first_nonempty<'a>(values: &[Option<&'a Value>]) -> Value {
+    for v in values {
+        if let Some(s) = v.and_then(|x| x.as_str()) {
+            if !s.is_empty() {
+                return json!(s);
+            }
+        }
+    }
+    Value::Null
+}
+
+fn player_adjacent(ctx: &MiscCtx, args: &[Value]) -> Value {
+    let fid = match args.get(0) {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+        Some(Value::String(s)) => match s.trim().parse::<i64>() {
+            Ok(v) => v,
+            Err(_) => return json!({"ok": false, "error": "文件 id 无效"}),
+        },
+        _ => return json!({"ok": false, "error": "文件 id 无效"}),
+    };
+    let step: i64 = if args.get(1).and_then(|v| v.as_str()) == Some("prev") { -1 } else { 1 };
+    let dbctx = super::service_api::DbCtx::new(&ctx.data_dir);
+    let tree = super::service_api::build_series_tree(&dbctx);
+    let groups = tree.get("groups").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    for group in &groups {
+        let mut files = Vec::new();
+        collect_tree_files(group, &mut files);
+        if !files.iter().any(|f| int_or(f.get("id"), 0) == fid) {
+            continue;
+        }
+        let mut rows: Vec<(Value, magic_tree::Row)> = files
+            .iter()
+            .map(|f| (f.clone(), magic_tree::Row::from_json(f)))
+            .collect();
+        rows.sort_by(|a, b| magic_tree::file_order(&a.1).cmp(&magic_tree::file_order(&b.1)));
+        let ids: Vec<i64> = rows.iter().map(|(v, _)| int_or(v.get("id"), 0)).collect();
+        let pos = match ids.iter().position(|x| *x == fid) {
+            Some(p) => p as i64,
+            None => return json!({"ok": false, "error": "该文件不在剧集序列中"}),
+        };
+        let index = pos + step;
+        if index < 0 {
+            return json!({"ok": false, "error": "已经是第一集"});
+        }
+        if index >= ids.len() as i64 {
+            return json!({"ok": false, "error": "已经是最后一集"});
+        }
+        let (target_v, target_row) = &rows[index as usize];
+        let src = index - step;
+        let src_pair = if src >= 0 && src < rows.len() as i64 { Some(&rows[src as usize]) } else { None };
+        let title = first_nonempty(&[
+            target_v.get("display_title"),
+            target_v.get("title_guess"),
+            target_v.get("filename"),
+        ]);
+        return json!({
+            "ok": true,
+            "file_id": ids[index as usize],
+            "title": title,
+            "direction": if step > 0 { "next" } else { "prev" },
+            "index": index + 1,
+            "total": ids.len(),
+            "season": target_row.tree_season.map(|v| json!(v)).unwrap_or(Value::Null),
+            "episode": target_row.tree_episode.map(|v| json!(v)).unwrap_or(Value::Null),
+            "from_season": src_pair.and_then(|(_, r)| r.tree_season.map(|v| json!(v))).unwrap_or(Value::Null),
+            "from_episode": src_pair.and_then(|(_, r)| r.tree_episode.map(|v| json!(v))).unwrap_or(Value::Null),
+        });
+    }
+    json!({"ok": false, "error": "找不到该文件所属的剧集分组"})
+}
+
+// ---------------------------------------------------------------------------
+// 文件/目录对话框（纯 GUI 副作用，错误文案对齐 Python Api）
+// ---------------------------------------------------------------------------
+#[cfg(windows)]
+fn dialog_result(choice: magic_native::dialog::Choice) -> Value {
+    if choice.cancelled {
+        json!({"ok": false, "error": "已取消"})
+    } else if !choice.error.is_empty() {
+        json!({"ok": false, "error": choice.error})
+    } else {
+        json!({"ok": true, "path": choice.path})
+    }
+}
+
 pub fn dispatch(ctx: &MiscCtx, name: &str, args: &[Value]) -> Option<(bool, Value)> {
     let result: Result<Value, String> = match name {
         "dismiss_missing" => dismiss_missing(ctx, args),
         "diagnose_library" => Ok(diagnose_library(ctx)),
         "list_backups" => Ok(list_backups(ctx)),
         "watched_folders" => Ok(watched_folders(ctx)),
+        "set_embed_player" => Ok(set_embed_player(ctx, args)),
+        "player_adjacent" => Ok(player_adjacent(ctx, args)),
+        #[cfg(windows)]
+        "choose_directory" => Ok(dialog_result(magic_native::dialog::choose_directory())),
+        #[cfg(windows)]
+        "choose_image_file" => Ok(dialog_result(magic_native::dialog::choose_image_file())),
+        #[cfg(windows)]
+        "choose_import_file" => Ok(dialog_result(magic_native::dialog::choose_import_file())),
         _ => return None,
     };
     match result {
