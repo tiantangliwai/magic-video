@@ -75,6 +75,11 @@ impl Api {
         if let Some(result) = super::everything_api::dispatch(&ectx, name, args) {
             return result;
         }
+        // 剧集墙卡片聚合。
+        let pctx = super::poster_api::PosterCtx::new(&self.data_dir);
+        if let Some(result) = super::poster_api::dispatch(&pctx, name, args) {
+            return result;
+        }
         match name {
             "get_app_info" => self.get_app_info(args),
             "get_settings" => self.get_settings(args),

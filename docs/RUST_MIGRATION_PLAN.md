@@ -643,3 +643,8 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - **坑**：`hidden` 字段 Python 包装层只在 rows 非空时追加，Rust 无条件加会 parity 失败。
 - **验证**：新脚本 `rust/parity/run_api_everything_parity.py` 双隔离库 **5/5**（capabilities / 空关键词 / 命中 / 未命中 / LIKE 转义；es 与 HTTP 指向不存在路径走 library 降级）；增量门禁 20/20、Rust 全量无失败。
 - 剩余（任务 57）：`get_poster_wall` 卡片墙（按诊断建议分 4 步）、在线匹配三方法、字幕/Obsidian/snapshot/导出四件套、`scan_now`/`get_last_scan`、改名传播两方法，以及任务 59 远程服务。
+
+### 16.15 剧集墙 Step 2（任务 57 续，完成）
+- 新模块 `magic-app/src/poster_api.rs` 接入 `get_poster_wall`：本地作品卡 + 按季卡聚合，复用 `build_series_tree` / `magic_text::query_variants` / `magic_watchlist::match_files`，实现 `_watch_state` 五态、`_card_search_keyword`、`_listed_in_watched_list`、`bracket_titles`。dispatch 覆盖约 **102** 方法名。
+- **Step 2 明确降级**：`covers` 返回 `{}`、`cover_status` 返回默认值（16 键）；watched-only 合成卡与 with_cover/no_cover 过滤留 Step 3；封面解析与双层缓存留 Step 4。前端对空 covers/默认 status 有兜底，不破坏浏览。
+- **验证**：新脚本 `rust/parity/run_api_poster_parity.py` 双隔离库 **3/3**（cards / season_cards 全字段 + 计数；唯一标题 + 唯一 data_dir 绕开 Python 双层缓存）；增量门禁 20/20、Rust 全量无失败。

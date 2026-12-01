@@ -19,6 +19,7 @@ magic-metadata = { path = "../magic-metadata" }
 magic-native = { path = "../magic-native" }
 magic-service = { path = "../magic-service" }
 magic-sites = { path = "../magic-sites" }
+magic-text = { path = "../magic-text" }
 magic-tree = { path = "../magic-tree" }
 magic-watchlist = { path = "../magic-watchlist" }
 magic-watcher = { path = "../magic-watcher" }
