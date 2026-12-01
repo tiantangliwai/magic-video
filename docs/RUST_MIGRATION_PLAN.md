@@ -590,3 +590,12 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - cargo test --workspace 全绿；magic-app 13 单测、magic-metadata 9、magic-sites 3、magic-watcher 4、magic-native 4、magic-db 2。
 - 增量门禁 `run_changed_tests.py` **16/16**；compileall + node --check 全绿。
 - parity 汇总：native 237/237、media 131/131、metadata 123/123、sites 35/35、api 16/16。
+
+### 16.7 JS bridge 契约验证
+- `--dump-bridge` 子命令输出真实注入脚本；`rust/parity/verify_bridge.js` 在 mock window 环境跑该脚本，验证 IPC 请求格式（`__magic_id`/`name`/`args`）、Promise resolve/reject、`pywebviewready` 派发全部通过。
+- 结合 bridge.rs 单测（parse_request/resolve_script）与 Api 端到端 parity 16/16，JS→IPC→Rust dispatch→回调 全链路验证成立。app.js 零改动。
+
+### 16.8 收尾补强（同批次）
+- `get_app_info` 补齐 version/app_dir/db_path/potplayer/theme/poster_columns（零 Python 下 python 字段标注 `rust-<ver>`）。
+- `get_settings`/`save_settings`：白名单 40 键写入 + remote_token 脱敏（占位符 `********` 保留真值）+ remote_port 1~65535 / poster_columns 0|2~10 校验 + autostart registry 联动。
+- dispatch 覆盖约 64 方法名；Api parity 16/16、bridge 契约验证、增量门禁 16/16、真机 GUI 启动全绿。

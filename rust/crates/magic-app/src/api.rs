@@ -77,12 +77,33 @@ impl Api {
     }
 
     fn get_app_info(&self, _args: &[Value]) -> (bool, Value) {
-        // 对齐 app/api.py::get_app_info（去 db_path/python 等敏感项）。
+        // 对齐 app/api.py::get_app_info。零 Python：python 字段标注 rust 后端版本。
+        let db = self.db_path().to_string_lossy().to_string();
+        let empty = std::collections::HashMap::new();
+        let gs = |k: &str| -> String {
+            magic_db::get_setting(&db, k, None, &empty).ok().flatten().unwrap_or_default()
+        };
+        let theme = {
+            let t = gs("theme").trim().to_lowercase();
+            if t == "light" || t == "dark" { t } else { "light".to_string() }
+        };
+        let poster_columns = {
+            let n = gs("poster_columns").trim().parse::<i64>().unwrap_or(0);
+            if n == 0 || (2..=10).contains(&n) { n } else { 0 }
+        };
+        let potplayer = {
+            let p = gs("potplayer_path");
+            if p.is_empty() { r"D:\tool\DAUM\PotPlayer\PotPlayerMini64.exe".to_string() } else { p }
+        };
         (true, json!({
             "version": self.version,
-            "app_name": "Magic Video",
+            "app_dir": self.resource_dir.to_string_lossy(),
+            "db_path": db,
+            "potplayer": potplayer,
+            "python": format!("rust-{}", env!("CARGO_PKG_VERSION")),
+            "theme": theme,
+            "poster_columns": poster_columns,
             "backend": "rust",
-            "theme": if super::DARK_THEME.load(std::sync::atomic::Ordering::Relaxed) { "dark" } else { "light" },
             "ok": true,
         }))
     }

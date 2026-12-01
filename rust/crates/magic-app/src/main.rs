@@ -51,6 +51,10 @@ fn main() -> wry::Result<()> {
     if args.iter().any(|a| a == "--api-parity") {
         return run_api_parity();
     }
+    if args.iter().any(|a| a == "--dump-bridge") {
+        print!("{}", bridge::init_script());
+        return Ok(());
+    }
 
     // 单实例：重复启动只激活已有窗口后退出，绝不初始化第二个 WebView2。
     if !magic_native::win32::instance::guard() {

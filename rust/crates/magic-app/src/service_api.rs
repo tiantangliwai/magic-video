@@ -208,6 +208,25 @@ pub fn dispatch(ctx: &DbCtx, name: &str, args: &[Value]) -> Option<(bool, Value)
         "get_watch_calendar" => magic_service::get_watch_calendar(&ctx.path, &str_arg(args, 0, ""), &ctx.pref, &ctx.state, &ctx.now),
         "get_episode_review" => magic_service::get_episode_review(&ctx.path, int_arg(args, 0, 200), &ctx.pref, &ctx.state),
         "get_watched_list" => magic_service::get_watched_list(&ctx.path, int_arg(args, 0, 500), &str_arg(args, 1, ""), &ctx.state),
+        "get_settings" => {
+            let mut settings = magic_db::all_settings(&ctx.path, &std::collections::HashMap::new())
+                .unwrap_or_default();
+            let token = settings.get("remote_token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            settings.insert("remote_token".into(), json!(if token.is_empty() { "" } else { "********" }));
+            settings.insert("remote_token_set".into(), json!(!token.is_empty()));
+            let exe = std::env::current_exe().unwrap_or_default();
+            let cmd = magic_native::runtime::autostart_command(true, &exe.to_string_lossy(), "", "");
+            let st = magic_native::win32::registry::status_result(&cmd);
+            settings.insert("autostart_enabled".into(),
+                st.get("enabled").cloned().unwrap_or(json!(false)));
+            settings.insert("autostart_command".into(),
+                st.get("command").cloned().unwrap_or(Value::Null));
+            let pot = settings.get("potplayer_path").and_then(|v| v.as_str()).unwrap_or("");
+            settings.insert("potplayer_exists".into(),
+                json!(!pot.is_empty() && std::path::Path::new(pot).is_file()));
+            settings.insert("db_path".into(), json!(ctx.path));
+            json!({"ok": true, "settings": settings})
+        }
         "get_directories" => magic_service::get_directories(&ctx.path),
         "get_watchlist" => {
             let media = magic_watchlist::media_haystacks(&ctx.path, &ctx.state, &std::collections::HashMap::new())
