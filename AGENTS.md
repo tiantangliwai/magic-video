@@ -188,7 +188,7 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 > 用户原话①：「调整后续的开发逻辑只跑增量和影响到逻辑的单元测试，不要全量跑，仅在推送和打tag时全量跑单元测试」。
 > 用户原话②：「怎么又开始全量跑单元测试了，把跑增量单元测试写到agent.md中」。
 
-**默认动作（每次日常迭代都走这一条）**：`python run_changed_tests.py`。
+**默认动作（每次日常迭代都走这一条）**：`python run_changed_tests.py`（等价 Bun 入口 `bun run test`）。
 它按 git 变更自动挑出受影响模块；精确控制用 `--module tests.test_x` / `--only` / `--list`，已提交想回看用 `--base HEAD~1`。改了 Python / JS 再补 `compileall` / `node --check`。只改前端语法 / 纯文案时，跑 `node --check` 即可，连 Python 增量都不必全跑。
 
 **数据库隔离铁律（用户 2026-11-17 要求）**：单元测试**绝不能改动真实数据库** `D:\magicvideo\library.db`。所有用例默认应继承 `tests/base.py::IsolatedDbTestCase`（临时库）。`tests/db_guard.py` 在运行期全局 patch `sqlite3.connect`，任何指向真实库的连接立即抛错；守卫在 `tests/__init__.py` 及两个运行器入口安装。`tests/test_db_isolation.py` 静态扫描全部 `test_*.py`，凡碰 `db.*` / `Api()` / `Tray()` / `sqlite3.connect` 的类必须（传递地）继承隔离基类。新增测试类若需写库，**必须继承 `IsolatedDbTestCase`**，不要用裸 `unittest.TestCase` 去 `Api()`；取证真实库只能用 `mode=ro` 只读连接且写在测试脚本之外，不得进单测。
@@ -386,20 +386,20 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 
 ### 6.1 本地调试入口（不发版，随时看改动）
 
-- **日常直接 `./start`（Git Bash）**：源码启动 + 真实数据库，启动脚本会打印数据目录与 `.db` 路径；`./start --local` 用调试库，`./start --debug` 开 DevTools。
-- 双击 `dev.bat`（等价于 `.venv\Scripts\python.exe run.py --debug`）即用**源码**启动窗口，改完代码马上能看，**不需要打包、不需要 tag、不需要重装 MSI**。
+- **日常 `bun dev`（推荐）**：Bun 统一入口 → `cargo build -p magic-app`（debug）→ `python dev.py` 复制真实库成 `data/dev/library.db` **安全副本** → 以 `MAGIC_VIDEO_RES_DIR=<项目根>` 启动 `rust/target/debug/magic-video.exe --debug`，自动打开 DevTools。改完代码关窗重跑即可，**不需要打包、不需要 tag、不需要重装 MSI**。
+- `bun start` 直接启动 Rust 主程序连真实库；`bun start --local` 用项目内 `data/` 调试库；`bun daemon` 启动托盘守护。
+- 旧入口 `./start` / `start.bat` / `start_daemon.bat` / `dev.bat` 保留兼容，但新命令一律以 Bun 为准。
 
 | 改了什么 | 怎么看 |
 |---|---|
-| `web/app.js` / `style.css` / `index.html` | 窗口内按 `Ctrl+R` 刷新（debug 模式已开启浏览器快捷键）；没生效就关窗重跑 |
-| `app/*.py` / `run.py` / SQL | 关掉窗口，重跑 `dev.bat`（Python 不热重载） |
-| 看报错、调样式 | `--debug` 默认打开 DevTools（`F12` / 右键检查） |
+| `web/app.js` / `style.css` / `index.html` | 窗口内按 `Ctrl+R` 刷新（debug 已开 DevTools 快捷键）；没生效就关窗重跑 `bun dev` |
+| `rust/crates/**/*.rs` | 关掉窗口，重跑 `bun dev`（bun 会重新 cargo build） |
+| 看报错、调样式 | `--debug` 自动打开 DevTools（`F12` / 右键检查）；`bun dev --no-devtools` 可关闭自动弹出 |
 
-- `dev.bat` 默认调 `dev.py` 把 `D:\magicvideo\library.db` 复制成 `data/dev/library.db` **安全副本**：能看到全部 2105 条扫描结果，调试期间的播放/导入/扫描不会写进真实记录。
-- 参数：`dev.bat --real` 直接连真实库（调试写入会进真实历史）；`dev.bat --nodevtools` 不弹 DevTools；两者可组合。
-- **必须用 `.venv`**：系统 Python 缺 `psutil` / `pywebview` 等依赖。
-- **别用已安装的 exe 验证源码改动**：exe 内的前端在 `_internal`，与源码无关，只有显式发版重新构建才会更新。
-- 源码版现在也认 `MAGIC_VIDEO_DATA_DIR`（`app/config.py::resolve_layout` 2026-11-15 修复），由 `tests/test_packaging.py::test_source_layout_honors_data_override` 守护。
+- 参数：`bun dev --real` 直连真实库（调试写入会进真实历史）；`bun dev --release` 用 release 构建但仍按 debug 方式启动；`bun dev --no-copy` 跳过副本同步。
+- **Bun 只是命令入口**，底层构建脚本仍可用系统 Python 直接跑；生产产物零 Python 运行时，不随包分发 Bun/Python。
+- **别用已安装的 exe 验证源码改动**：安装包内的前端在随包 `web/`，与工作区源码无关，只有显式发版重新构建才会更新。
+- 源码 debug/release 启动必须设置 `MAGIC_VIDEO_RES_DIR=<项目根>`，否则 exe 在 `rust/target` 下找不到 `web/` 与 `assets/`；Bun 入口与 `./start` 都已设置。
 
 ## 7. 明确禁止
 

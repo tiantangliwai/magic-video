@@ -107,6 +107,8 @@ IMPACT: dict[str, tuple[str, ...]] = {
     "rust/parity/run_api_everything_parity.py": ("tests.test_parity_guard",),
     "rust/parity/run_api_poster_parity.py": ("tests.test_parity_guard",),
     "rust/parity/run_api_sync_parity.py": ("tests.test_parity_guard",),
+    "package.json": ("tests.test_bun_commands",),
+    "scripts/tasks.mjs": ("tests.test_bun_commands",),
 }
 
 # 前端是共用文件：只跑持有「界面静态契约」的模块，不扩散到全部 28 个模块。
@@ -183,6 +185,7 @@ def modules_for(path: str) -> set[str]:
         "crates/magic-watchlist/": ("tests.test_magic_watchlist",),
         "crates/magic-io/": ("tests.test_magic_io",),
         "crates/magic-service/": ("tests.test_magic_service",),
+        "crates/magic-app/": ("tests.test_bun_commands", "tests.test_startup"),
     }
     if path.startswith("rust/"):
         for prefix, mods in rust_crate_tests.items():

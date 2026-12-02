@@ -1,0 +1,59 @@
+"""Bun 命令入口契约：统一 dev / package / test 等命令，debug 模式真开 DevTools。
+
+这里只做静态契约检查，不启动窗口、不打包、不连接真实数据库。
+"""
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class BunCommandTests(unittest.TestCase):
+    def test_package_json_defines_all_commands(self):
+        data = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(data.get("type"), "module")
+        scripts = data.get("scripts", {})
+        expected = {
+            "dev", "start", "daemon", "build", "build:debug", "package",
+            "package:zip", "test", "test:list", "check", "selftest",
+        }
+        self.assertTrue(expected.issubset(scripts), f"缺少脚本：{sorted(expected - set(scripts))}")
+        for name, command in scripts.items():
+            self.assertIn("scripts/tasks.mjs", command, f"{name} 未走统一入口")
+
+    def test_tasks_script_wires_dev_and_package(self):
+        text = (ROOT / "scripts" / "tasks.mjs").read_text(encoding="utf-8")
+        for token in (
+            "async function dev(",
+            "async function packageApp(",
+            '"package": packageApp,',
+            "MAGIC_VIDEO_RES_DIR",
+            "dev.py",
+            "build_dist.py",
+            "run_changed_tests.py",
+            "--debug",
+            "--no-devtools",
+            "bun dev",
+            "bun run package",
+        ):
+            self.assertIn(token, text, f"tasks.mjs 缺少契约：{token}")
+
+    def test_dev_uses_debug_build_and_safe_copy(self):
+        text = (ROOT / "scripts" / "tasks.mjs").read_text(encoding="utf-8")
+        self.assertIn("const EXE_DEBUG", text)
+        self.assertIn('path.join(ROOT, "data", "dev")', text)
+        self.assertIn(r'REAL_DATA = "D:\\magicvideo"', text)
+        self.assertIn('--real', text)
+
+    def test_rust_debug_flag_enables_devtools(self):
+        main = (ROOT / "rust" / "crates" / "magic-app" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn('a == "--debug"', main)
+        self.assertIn("with_devtools(true)", main)
+        self.assertIn("webview.open_devtools()", main)
+
+
+if __name__ == "__main__":
+    unittest.main()

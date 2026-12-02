@@ -167,6 +167,7 @@ class StartScriptTests(unittest.TestCase):
         self.assertIn('rust/target/release/magic-video.exe', text)
         self.assertIn('rust/target/debug/magic-video.exe', text)
         self.assertIn('MAGIC_VIDEO_DATA_DIR', text)
+        self.assertIn('MAGIC_VIDEO_RES_DIR', text)
         self.assertIn('Magic Video', text)
         self.assertIn('D:\\magicvideo', text)
         self.assertNotIn('%APPDATA%', text)

@@ -1,0 +1,197 @@
+// Magic Video 开发命令统一入口：bun dev / bun run package / bun start ...
+// 生产产物仍然是零 Python 运行时的 Rust exe；这里只负责构建、启动与门禁编排。
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const MANIFEST = path.join(ROOT, "rust", "Cargo.toml");
+const EXE_DEBUG = path.join(ROOT, "rust", "target", "debug", "magic-video.exe");
+const EXE_RELEASE = path.join(ROOT, "rust", "target", "release", "magic-video.exe");
+const REAL_DATA = "D:\\magicvideo";
+
+function envOf(extra = {}) {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
+function fail(message) {
+  console.error(`[bun] ${message}`);
+  process.exit(1);
+}
+
+function findCargo() {
+  if (process.env.MV_CARGO) return process.env.MV_CARGO;
+  const local = "D:/tool/SDK/cargo/bin/cargo.exe";
+  if (existsSync(local)) return local;
+  const home = process.env.USERPROFILE || process.env.HOME || "";
+  const userCargo = path.join(home, ".cargo", "bin", "cargo.exe");
+  if (existsSync(userCargo)) return userCargo;
+  return "cargo";
+}
+
+function findPython() {
+  if (process.env.MV_PYTHON) return process.env.MV_PYTHON;
+  const venv = path.join(ROOT, ".venv", "Scripts", "python.exe");
+  if (existsSync(venv)) return venv;
+  return "python";
+}
+
+function cargoEnv() {
+  const extra = {};
+  const rustup = "D:/tool/SDK/rustup";
+  const cargoHome = "D:/tool/SDK/cargo";
+  if (!process.env.RUSTUP_HOME && existsSync(rustup)) extra.RUSTUP_HOME = rustup;
+  if (!process.env.CARGO_HOME && existsSync(cargoHome)) extra.CARGO_HOME = cargoHome;
+  return envOf(extra);
+}
+
+async function run(cmd, args, options = {}) {
+  const visible = [cmd, ...args]
+    .map((item) => (/\s/.test(item) ? JSON.stringify(item) : item))
+    .join(" ");
+  console.log(`[bun] $ ${visible}`);
+  const proc = Bun.spawn({
+    cmd: [cmd, ...args],
+    cwd: ROOT,
+    env: options.env ?? envOf(),
+    stdio: ["inherit", "inherit", "inherit"],
+  });
+  const code = await proc.exited;
+  if (code !== 0) throw new Error(`命令失败（退出码 ${code}）：${visible}`);
+}
+
+function splitFlags(argv) {
+  const flags = new Set();
+  const forward = [];
+  for (const item of argv) {
+    if (item === "--") continue;
+    if (item.startsWith("--")) flags.add(item);
+    else forward.push(item);
+  }
+  return { flags, forward };
+}
+
+async function build(profile) {
+  const release = profile === "release";
+  await run(findCargo(), [
+    "build",
+    ...(release ? ["--release"] : []),
+    "-p", "magic-app",
+    "--manifest-path", MANIFEST,
+  ], { env: cargoEnv() });
+  const exe = release ? EXE_RELEASE : EXE_DEBUG;
+  if (!existsSync(exe)) fail(`cargo 未生成 ${exe}`);
+  return exe;
+}
+
+async function dev(argv) {
+  const { flags, forward } = splitFlags(argv);
+  const exe = await build(flags.has("--release") ? "release" : "debug");
+  const useReal = flags.has("--real");
+  const dataDir = useReal ? REAL_DATA : path.join(ROOT, "data", "dev");
+  if (!useReal && !flags.has("--no-copy")) {
+    await run(findPython(), ["dev.py"]);
+  }
+  const exeArgs = [...forward];
+  if (!flags.has("--no-devtools")) exeArgs.push("--debug");
+  console.log(`[bun] dev 数据目录：${dataDir}${useReal ? "（真实库，调试写入会进历史）" : "（安全副本）"}`);
+  await run(exe, exeArgs, {
+    env: envOf({ MAGIC_VIDEO_DATA_DIR: dataDir, MAGIC_VIDEO_RES_DIR: ROOT }),
+  });
+}
+
+async function start(argv) {
+  const { flags, forward } = splitFlags(argv);
+  const exe = existsSync(EXE_RELEASE) ? EXE_RELEASE : (existsSync(EXE_DEBUG) ? EXE_DEBUG : await build("release"));
+  const dataDir = flags.has("--local") ? path.join(ROOT, "data") : REAL_DATA;
+  console.log(`[bun] start 数据目录：${dataDir}`);
+  await run(exe, forward, {
+    env: envOf({ MAGIC_VIDEO_DATA_DIR: dataDir, MAGIC_VIDEO_RES_DIR: ROOT }),
+  });
+}
+
+async function daemon(argv) {
+  const { flags, forward } = splitFlags(argv);
+  const exe = existsSync(EXE_RELEASE) ? EXE_RELEASE : (existsSync(EXE_DEBUG) ? EXE_DEBUG : await build("release"));
+  const dataDir = flags.has("--local") ? path.join(ROOT, "data") : REAL_DATA;
+  await run(exe, ["--daemon", ...forward], {
+    env: envOf({ MAGIC_VIDEO_DATA_DIR: dataDir, MAGIC_VIDEO_RES_DIR: ROOT }),
+  });
+}
+
+async function packageApp(argv) {
+  const args = argv.filter((item) => item !== "--");
+  await run(findPython(), ["build_dist.py", ...args]);
+}
+
+async function test(argv) {
+  const args = argv.filter((item) => item !== "--");
+  await run(findPython(), ["run_changed_tests.py", ...args]);
+}
+
+async function check() {
+  const py = findPython();
+  const rootPy = readdirSync(ROOT).filter((name) => name.endsWith(".py"));
+  await run(py, ["-m", "compileall", "-q", path.join(ROOT, "app"), path.join(ROOT, "tests"), ...rootPy]);
+  await run("node", ["--check", path.join(ROOT, "web", "app.js")]);
+}
+
+async function selftest(argv) {
+  const { flags } = splitFlags(argv);
+  const exe = flags.has("--release") ? EXE_RELEASE : EXE_DEBUG;
+  if (!existsSync(exe)) fail(`找不到 ${exe}，先跑 bun run build:debug`);
+  const tmp = mkdtempSync(path.join(tmpdir(), "magicvideo-selftest-"));
+  await run(exe, ["--selftest"], {
+    env: envOf({ MAGIC_VIDEO_DATA_DIR: tmp, MAGIC_VIDEO_RES_DIR: ROOT }),
+  });
+  const reportPath = path.join(tmp, "selftest.json");
+  if (existsSync(reportPath)) {
+    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    console.log(`[bun] selftest ok=${report.ok} version=${report.version} backend=${report.backend}`);
+  }
+}
+
+function help() {
+  console.log(`Magic Video 命令（Bun 入口，生产产物零 Python 运行时）：
+
+  bun dev                      debug 构建 + data/dev 安全副本 + DevTools
+  bun dev --real               直接连 D:\\magicvideo（调试写入会进真实历史）
+  bun dev --release            release 构建后仍按 debug 方式启动
+  bun dev --no-devtools        不自动打开 DevTools
+  bun start                    启动 Rust 主程序（真实库）
+  bun start --local            使用项目内 data/ 调试库
+  bun daemon                   启动托盘守护
+  bun run build                仅 cargo release 构建
+  bun run build:debug          仅 cargo debug 构建
+  bun run package              构建 ZIP + MSI（可追加 --no-msi / --skip-build）
+  bun run test                 增量单测（可追加 --list / --module tests.test_x）
+  bun run check                compileall + node --check
+  bun run selftest             对构建产物跑 --selftest
+
+说明：dev 会自动复制真实库成 data/dev/library.db，只调试副本、不写真实记录。`);
+}
+
+const [command, ...args] = process.argv.slice(2);
+if (!command || command === "--help" || command === "-h" || command === "help") {
+  help();
+} else {
+  const actions = {
+    dev,
+    start,
+    daemon,
+    build: () => build("release"),
+    "build:debug": () => build("debug"),
+    "package": packageApp,
+    test,
+    check,
+    selftest,
+  };
+  const action = actions[command];
+  if (!action) fail(`未知命令：${command}（用 bun run --help 查看）`);
+  await action(args);
+}

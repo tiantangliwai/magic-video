@@ -43,7 +43,7 @@
 | 展示风格一开始就黑的白的就行 | ✅ 已完成 | 右上角一键切换深 / 浅主题，设置在 SQLite（WebView2 关闭了持久缓存） |
 | PotPlayer 就在当前软件内播放 | ✅ 已完成（可降级） | Win32 窗口内嵌到「播放舞台」；找不到主窗口 / 播放器窗口 / `SetParent` 失败时自动切回独立窗口，播放与记录都不中断 |
 
-界面形态按你的选择定为 **C：原生窗口 + 网页界面**（pywebview + 系统自带 Edge WebView2），看起来是独立软件，无浏览器地址栏；后台记录做成**托盘常驻 + 默认随软件自动启动**，左下角只显示运行状态（不再需要手动点「启动」），可在「设置」里关闭；开机自启仍是另一个独立开关。
+界面形态按你的选择定为 **C：原生窗口 + 网页界面**（Rust tao + wry / 系统自带 Edge WebView2），看起来是独立软件，无浏览器地址栏；后台记录做成**托盘常驻 + 默认随软件自动启动**，左下角只显示运行状态（不再需要手动点「启动」），可在「设置」里关闭；开机自启仍是另一个独立开关。
 
 ---
 
@@ -53,20 +53,20 @@
 
 ```bat
 cd /d "D:\project\magic video"
-python -m pip install -r requirements.txt
 ```
 
-依赖仅 6 个：`pywebview`、`pythonnet`、`pystray`、`Pillow`、`requests`、`psutil`。
-本机已实测安装完成（Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157）。
+开发命令统一走 **Bun**（`bun dev` / `bun run package` 等），生产产物**零 Python 运行时**：
+Rust 工具链（cargo）+ Bun 命令入口 + Node 22（仅前端语法检查）+ 系统自带 Edge WebView2。
+Python 3.13 只用于构建脚本与源码 parity 对照，不进安装包。
 
-### 打包产物（目标机器无需 Python）
+### 打包产物（目标机器无需 Python / Bun）
 
-由 `build_dist.py` 一键生成：
+由 `bun run package` 一键生成（底层仍是 `build_dist.py`，构建期只用标准库 + Rust + WiX）：
 
-```bat
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
-.venv\Scripts\python.exe build_dist.py
+```bash
+bun run package                       # ZIP + MSI
+bun run package:zip                   # 只出绿色版
+bun run package -- --skip-build --no-msi   # 复用已有 exe，只重出 ZIP
 ```
 
 | 产物 | 位置 | 播放记录存哪 |
@@ -75,7 +75,7 @@ python -m venv .venv
 | MSI 安装版 | `dist/MagicVideo-<版本>-win64.msi` | `D:\magicvideo`（默认，可用 `MAGIC_VIDEO_DATA_DIR` 覆盖） |
 
 - 绿色版解压即用；删掉 `portable.txt` 就切换到「安装版」的数据位置。MSI 为 **perUser 安装**（`%LOCALAPPDATA%\Programs\Magic Video`），双击即可安装、不需要管理员，带开始菜单快捷方式与卸载入口。
-- 两种形态都只有 `Magic Video.exe` 一个可执行文件：主窗口、托盘守护（`--daemon`）、构建自检（`--selftest`）复用它；开机自启和托盘菜单会自动选择源码版或打包版的启动命令。
+- 两种形态都只有 `magic-video.exe` 一个可执行文件：主窗口、托盘守护（`--daemon`）、构建自检（`--selftest`）复用它；开机自启和托盘菜单会自动选择源码版或打包版的启动命令。
 - **资源与数据分离**：网页、内置词典、文档随程序分发（只读），数据库单独放用户可写目录，升级或重装不会丢播放记录。可用环境变量 `MAGIC_VIDEO_DATA_DIR` 显式指定数据目录。
 - 首次构建需联网下载 WiX 3.14 工具包（约 40 MB，落在 `build/tools/`），`build/` 与 `dist/` 均不入库。
 - **升级安装**：直接双击新版 MSI 即可自动替换旧版；数据库在 `D:\magicvideo`（不在安装目录），播放记录完整保留。新版已关闭 WebView2 持久缓存并给 `app.js` 加版本串，避免升级后仍显示旧界面。
@@ -87,12 +87,14 @@ python -m venv .venv
 
 | 操作 | 效果 |
 |---|---|
-| **`./start`（Git Bash，项目根目录）** | **推荐**：一键从源码打开主窗口，直接连**真实数据库**（`D:\magicvideo\library.db`） |
-| `./start --local` | 改用项目内 `data/library.db` 的调试库，不碰真实记录 |
-| `./start --debug` | 附带打开 DevTools |
-| 双击 `dev.bat` | 调试入口：默认复制真实库成 `data/dev/library.db` 安全副本后启动；`dev.bat --real` 直接连真实库 |
-| 双击 `start.bat` | 打开主界面（9 个功能页） |
-| 双击 `start_daemon.bat` | 手动单独启动托盘常驻记录（无控制台窗口）；平时**不需要**用它 |
+| **`bun dev`** | **推荐调试入口**：debug 构建 Rust 主程序，复制真实库成 `data/dev/library.db` 安全副本，启动并自动打开 DevTools |
+| `bun dev --real` | 不复制副本，直连 `D:\magicvideo`（调试写入会进真实历史） |
+| `bun dev --no-devtools` | 不自动打开 DevTools（仍可用右键检查） |
+| `bun start` | 直接启动 Rust 主程序，连**真实数据库**（`D:\magicvideo\library.db`） |
+| `bun start --local` | 改用项目内 `data/library.db` 调试库，不碰真实记录 |
+| `bun daemon` | 手动启动托盘常驻记录；平时**不需要**用它 |
+| `bun run build` / `bun run build:debug` | 仅编译 release / debug 主程序，不启动 |
+| `./start`、`start.bat`、`start_daemon.bat` | 兼容旧入口，仍直接拉 Rust exe；优先用上面的 Bun 命令 |
 | 「设置」页 →「启动软件时自动开启后台记录」 | **默认开启**：打开主窗口即自动拉起托盘守护；关闭时立即停掉当前守护，再打开可立刻补拉起 |
 | 「设置」页 →「开机自动启动后台记录」 | 写 `HKCU\...\CurrentVersion\Run`，无需管理员权限；与上一条互不影响 |
 
@@ -101,7 +103,7 @@ python -m venv .venv
 > **数据库在哪**：`./start` / `start.bat` / 安装版默认用的是
 > `D:\magicvideo\library.db`（D 盘，用户指定）。`./start` 启动时会把数据目录和 `.db` 完整路径打印出来。
 > 绿色版若带 `portable.txt` 仍写解压目录下的 `data/`。
-> 只有 `./start --local`、`dev.bat` 默认模式、`data/dev/` 才是调试副本；调试副本里导入/播放不会写进真实记录。
+> 只有 `bun dev` 默认模式、`./start --local`、`data/dev/` 才是调试副本；调试副本里导入/播放不会写进真实记录。
 > 封面在 `<数据目录>\covers\`，日志在 `<数据目录>\logs\`，全部**只在本机**。
 > 重复点任务栏图标不会再开第二个窗口：互斥锁检测到已有实例后只把旧窗口置前。
 
@@ -412,14 +414,20 @@ v0.1.3 起，软件可以把**开发流程、自测结果、优化路线图、�
 
 ## 6. 测试与稳定性
 
-```bat
-:: 日常开发：只跑本次改动影响到的用例（按 git 变更自动映射）
-python run_changed_tests.py
-python run_changed_tests.py --list                 :: 只看映射，不跑
-python run_changed_tests.py --module tests.test_api  :: 追加指定模块
+```bash
+# 推荐：Bun 统一入口
+bun run test                       # 日常增量门禁（按 git 变更自动映射）
+bun run test --list                # 只看映射，不跑
+bun run test --module tests.test_api  # 追加指定模块
+bun run check                      # compileall + node --check web/app.js
 
-:: 仅在以下三种情形下才跑全量（封闭白名单）：
-::   ① 用户明确要求 git push  ② 用户明确要求打 tag / 发版  ③ 改了 tests/base.py 或数据库 schema
+# 底层等价命令（构建脚本仍可直接调用）
+python run_changed_tests.py
+python run_changed_tests.py --list
+python run_changed_tests.py --module tests.test_api
+
+# 仅在以下三种情形下才跑全量（封闭白名单）：
+#   ① 用户明确要求 git push  ② 用户明确要求打 tag / 发版  ③ 改了 tests/base.py 或数据库 schema
 python run_tests.py
 ```
 

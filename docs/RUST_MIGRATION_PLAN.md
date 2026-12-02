@@ -659,3 +659,9 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - `misc_api.rs` 新增 `get_delete_candidates(file_ids, group_id)`：file_ids 路径完整复刻（安全路径判定 + 文件存在性 + 回收站/外部/未看完理由），group_id 树反查分支明确降级返回「找不到分组」而非静默空。dispatch 覆盖约 **105** 方法名。
 - **验证**：杂项 parity 扩到 **14/14**（新增 3 例：可删/不可删/空 ID）。
 - 剩余（任务 57，27 个）：改名传播（rename_work / update_watched）、在线匹配四方法（preview_import* / import_alias_file / rematch_all / web_search）、扫描（scan_now / get_last_scan）、字幕三件套、回收站删除、内嵌播放器两方法、面板两方法、封面抓取两方法、Obsidian/snapshot/export 辅助四件套。其中多数强依赖真机 GUI / 在线网络，自动化 parity 覆盖受限。
+
+### 16.18 Bun 统一命令入口（完成）
+- 新增 `package.json` + `scripts/tasks.mjs`：Bun 只做命令编排，不进入产物；底层继续复用 `cargo build` / `python dev.py` / `build_dist.py` / `run_changed_tests.py`。命令：`bun dev` / `bun dev --real` / `bun start` / `bun daemon` / `bun run build[:debug]` / `bun run package` / `bun run test` / `bun run check` / `bun run selftest`。
+- `bun dev` = debug 构建 + `dev.py` 复制真实库为 `data/dev/library.db` 安全副本 + `MAGIC_VIDEO_RES_DIR=<项目根>` + `magic-video.exe --debug`。`--no-devtools` / `--no-copy` / `--release` 可组合。
+- `magic-app/src/main.rs` 新增 `--debug`：wry `with_devtools(true)` 并在建窗后 `open_devtools()`；生产启动路径不带该参数，行为不变。`start` / `start.bat` / `start_daemon.bat` 补 `MAGIC_VIDEO_RES_DIR`，修掉源码启动找不到 `web/`、`assets/` 的隐患。
+- 验证：`cargo check -p magic-app` 通过（仅既有 warning）；`tests/test_bun_commands.py` 静态契约 4/4，`run_changed_tests.py` 补 `package.json` / `scripts/tasks.mjs` / `crates/magic-app/` 映射。

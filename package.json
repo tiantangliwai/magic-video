@@ -1,0 +1,19 @@
+{
+  "name": "magic-video-devtools",
+  "private": true,
+  "type": "module",
+  "description": "Magic Video 本地开发命令入口（Rust 主程序，零 Python 运行时）",
+  "scripts": {
+    "dev": "bun scripts/tasks.mjs dev",
+    "start": "bun scripts/tasks.mjs start",
+    "daemon": "bun scripts/tasks.mjs daemon",
+    "build": "bun scripts/tasks.mjs build",
+    "build:debug": "bun scripts/tasks.mjs build:debug",
+    "package": "bun scripts/tasks.mjs package",
+    "package:zip": "bun scripts/tasks.mjs package --no-msi",
+    "test": "bun scripts/tasks.mjs test",
+    "test:list": "bun scripts/tasks.mjs test --list",
+    "check": "bun scripts/tasks.mjs check",
+    "selftest": "bun scripts/tasks.mjs selftest"
+  }
+}

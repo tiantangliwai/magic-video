@@ -17,6 +17,8 @@ if [[ "$use_local" == 1 ]]; then
 else
   export MAGIC_VIDEO_DATA_DIR='D:\magicvideo'
 fi
+# 源码启动时 exe 在 rust/target 下，必须回指项目根才能读到 web/ 与 assets/。
+export MAGIC_VIDEO_RES_DIR="$(cygpath -w "$(pwd)")"
 
 exe=""
 for candidate in rust/target/release/magic-video.exe rust/target/debug/magic-video.exe; do

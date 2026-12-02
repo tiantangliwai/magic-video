@@ -15,6 +15,22 @@
 | **打 tag / 发版前** | `compileall` + `node --check` + `run_tests.py` | 另加打包链验收 |
 | `tests/base.py` / schema 改动 | `python run_changed_tests.py --all` | 基类影响全部用例，脚本会拒绝只跑增量 |
 
+### 0.1 Bun 统一命令入口（2026-12-02）
+
+| 命令 | 等价底层操作 | 说明 |
+|---|---|---|
+| `bun dev` | `cargo build -p magic-app` + `python dev.py` + `magic-video.exe --debug` | debug 构建，复制真实库成 `data/dev/library.db` 安全副本，自动开 DevTools |
+| `bun dev --real` | 同上但跳过副本 | 直连 `D:\magicvideo`，调试写入会进真实历史 |
+| `bun start` | 启动 Rust 主程序 | 真实库；`--local` 改用项目内 `data/` |
+| `bun daemon` | `magic-video.exe --daemon` | 托盘守护 |
+| `bun run build` / `bun run build:debug` | `cargo build [-p magic-app]` | 只编译，不启动 |
+| `bun run package` | `python build_dist.py` | ZIP + MSI；可追加 `--no-msi` / `--skip-build` |
+| `bun run test` | `python run_changed_tests.py` | 日常增量门禁，可追加 `--list` / `--module tests.test_x` |
+| `bun run check` | `compileall` + `node --check web/app.js` | 语法门禁 |
+| `bun run selftest` | `magic-video.exe --selftest` | 构建产物自检 |
+
+> Bun 只是**命令入口**，底层继续复用既有构建/测试脚本；生产产物仍是零 Python 运行时的 Rust exe，不随包分发 Bun 或 Python。
+
 - 影响面表 = `run_changed_tests.py` 的 `IMPACT`（跨模块依赖）与 `FRONTEND_MODULES`（前端静态契约），契约由 `tests/test_changed_tests.py` 守护。
 - 增量运行不写 `data/test_last.json`；该文件只由全量 `run_tests.py` 更新，供 Obsidian 自测报告笔记读取。日常迭代不刷新该快照是预期行为，**不是补跑全量的理由**。
 - **全量 `python run_tests.py` 的封闭白名单（用户 2026-11-15 二次纠正，仅此三条）**：① 用户本轮明确要求推送 / `git push`；② 用户本轮明确要求打 tag / 发版 / 打包；③ 本轮改了 `tests/base.py` 或数据库 schema。**其余情况一律不得跑全量**。

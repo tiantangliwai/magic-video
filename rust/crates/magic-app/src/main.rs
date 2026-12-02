@@ -45,6 +45,8 @@ static DARK_THEME: AtomicBool = AtomicBool::new(false);
 fn main() -> wry::Result<()> {
     // 子命令分支（对应 run.py:56-70）：自检先行；守护/远程服务稍后迁（任务 55/56）。
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // bun dev 传入：启用 WebView2 DevTools，右键检查 / 建窗后自动打开。
+    let debug = args.iter().any(|a| a == "--debug");
     if args.iter().any(|a| a == "--selftest") {
         return run_selftest();
     }
@@ -111,7 +113,7 @@ fn main() -> wry::Result<()> {
     let init_script = bridge::init_script().to_string();
     let wdir = Arc::clone(&web_dir);
 
-    let builder = WebViewBuilder::new()
+    let mut builder = WebViewBuilder::new()
         .with_initialization_script(init_script)
         .with_custom_protocol("mv".into(), move |_id, request| {
             serve_web(&wdir, request)
@@ -128,9 +130,16 @@ fn main() -> wry::Result<()> {
                 }
             }
         });
+    if debug {
+        builder = builder.with_devtools(true);
+    }
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
     let webview = builder.build(&window)?;
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
+    if debug {
+        webview.open_devtools();
+    }
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;

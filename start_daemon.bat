@@ -1,6 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
+set "MAGIC_VIDEO_RES_DIR=%CD%"
 if exist "rust\target\release\magic-video.exe" (
   start "" "rust\target\release\magic-video.exe" --daemon
   goto :eof
