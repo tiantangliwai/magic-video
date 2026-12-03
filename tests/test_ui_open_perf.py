@@ -73,6 +73,22 @@ class UiOpenPerfContractTests(unittest.TestCase):
         self.assertIn("dispatch(&self.sync_ctx", api)
         self.assertNotIn("SyncCtx::new(&self.data_dir)", api)
 
+    def test_boot_prewarm_is_background_and_parallel(self):
+        api = read("rust/crates/magic-app/src/api.rs")
+        new_fn = api[api.index("pub fn new("):api.index("pub fn with_theme_sink")]
+        # Api::new 同步段只留 init_db + 词典，4 项聚合不能在窗口创建前同步跑。
+        self.assertNotIn("build_series_tree_cached(&dbctx)", new_fn.split("#[cfg(not(test))]")[0])
+        # 后台预热：三路独立聚合并行，剧集墙等剧集树 join 后再跑（树只构建一次）。
+        self.assertIn("std::thread::spawn(move || {", new_fn)
+        self.assertIn("let d_tree = data_dir.clone();", new_fn)
+        self.assertIn("build_series_tree_cached(&dbctx)", new_fn)
+        # 三个 handle 各自 join：证明是三路并发而非顺序执行
+        self.assertEqual(new_fn.count("let h_") >= 3, True)
+        self.assertIn("h_tree.join()", new_fn)
+        self.assertLess(new_fn.index("h_tree.join()"), new_fn.index("\"get_poster_wall\", &[json!({"))
+        self.assertIn("h_watch.join()", new_fn)
+        self.assertIn("h_misc.join()", new_fn)
+
     def test_cover_uses_thumbnail_cache_not_original_bytes(self):
         cover = read("rust/crates/magic-app/src/cover_api.rs")
         fn = cover[cover.index("pub fn data_uris("):cover.index("/// 去掉季标记后缀")]

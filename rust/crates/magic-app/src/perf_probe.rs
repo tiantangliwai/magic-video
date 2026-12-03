@@ -127,3 +127,88 @@ fn page_apis_are_fast_on_test_db() {
     measure(&api, "daemon_running", "daemon_running", &[]);
     measure(&api, "everything_capabilities", "everything_capabilities", &[]);
 }
+
+/// 细分 Api::new 冷启动各步骤耗时（仅诊断，默认不随增量跑）。
+/// 在 data/_test 的临时副本上运行，结束删除；绝不碰正库。
+#[test]
+#[ignore]
+fn init_breakdown_on_test_db() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let source = root.join("data/_test");
+    assert!(source.join("library.db").is_file(), "缺少隔离测试库");
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let data_dir = std::env::temp_dir().join(format!("magic-video-init-breakdown-{stamp}"));
+    fs::create_dir_all(&data_dir).unwrap();
+    let _guard = TempDb(data_dir.clone());
+    fs::copy(source.join("library.db"), data_dir.join("library.db")).unwrap();
+    let db = data_dir.join("library.db").to_string_lossy().to_string();
+
+    macro_rules! step {
+        ($label:expr, $body:expr) => {{
+            let t = Instant::now();
+            let _ = $body;
+            println!("{:<30} {:>9.2} ms", $label, t.elapsed().as_secs_f64() * 1000.0);
+        }};
+    }
+
+    step!("init_db", magic_db::init_db(&db, &crate::config::defaults()));
+    let ictx = crate::import_api::ImportCtx::new(&root, &data_dir);
+    step!("ensure_builtin_loaded", crate::import_api::ensure_builtin_loaded(&ictx));
+    let dbctx = crate::service_api::DbCtx::new(&data_dir);
+    step!("build_series_tree_cached", crate::service_api::build_series_tree_cached(&dbctx));
+    step!("get_watchlist", crate::service_api::dispatch(&dbctx, "get_watchlist", &[json!("")]));
+    let mctx = crate::misc_api::MiscCtx::new(&data_dir);
+    step!("watched_folders", crate::misc_api::dispatch(&mctx, "watched_folders", &[]));
+    let pctx = crate::poster_api::PosterCtx::new(&data_dir, &root);
+    step!("get_poster_wall", crate::poster_api::dispatch(
+        &pctx, "get_poster_wall", &[json!({"keyword": "", "source": "all", "match_state": ""})],
+    ));
+}
+
+/// 并行预热收益实测：三路独立聚合 + 剧集墙等树，对比串行总耗时。
+/// 在 data/_test 临时副本上跑，结束自动删除；绝不碰正库。
+#[test]
+#[ignore]
+fn parallel_prewarm_critical_path_on_test_db() {
+    use std::thread;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let source = root.join("data/_test");
+    assert!(source.join("library.db").is_file(), "缺少隔离测试库");
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let data_dir = std::env::temp_dir().join(format!("magic-video-parwarm-{stamp}"));
+    fs::create_dir_all(&data_dir).unwrap();
+    let _guard = TempDb(data_dir.clone());
+    fs::copy(source.join("library.db"), data_dir.join("library.db")).unwrap();
+
+    let started = Instant::now();
+    let d_tree = data_dir.clone();
+    let h_tree = thread::spawn(move || {
+        let dbctx = crate::service_api::DbCtx::new(&d_tree);
+        let _ = crate::service_api::build_series_tree_cached(&dbctx);
+    });
+    let d_watch = data_dir.clone();
+    let h_watch = thread::spawn(move || {
+        let dbctx = crate::service_api::DbCtx::new(&d_watch);
+        let _ = crate::service_api::dispatch(&dbctx, "get_watchlist", &[json!("")]);
+    });
+    let d_misc = data_dir.clone();
+    let h_misc = thread::spawn(move || {
+        let mctx = crate::misc_api::MiscCtx::new(&d_misc);
+        let _ = crate::misc_api::dispatch(&mctx, "watched_folders", &[]);
+    });
+    let _ = h_tree.join();
+    let parallel_3 = started.elapsed().as_secs_f64() * 1000.0;
+    println!("{:<30} {:>9.2} ms", "三路并行(树/追剧/看过)", parallel_3);
+
+    let pctx = crate::poster_api::PosterCtx::new(&data_dir, &root);
+    let wall_start = Instant::now();
+    let _ = crate::poster_api::dispatch(
+        &pctx, "get_poster_wall", &[json!({"keyword": "", "source": "all", "match_state": ""})],
+    );
+    let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+    println!("{:<30} {:>9.2} ms", "剧集墙(树已缓存)", wall_ms);
+    println!("{:<30} {:>9.2} ms", "关键路径合计", parallel_3 + wall_ms);
+    let _ = h_watch.join();
+    let _ = h_misc.join();
+}

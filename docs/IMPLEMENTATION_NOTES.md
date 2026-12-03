@@ -64,7 +64,7 @@
 
 | 接口 | 修复前 | 修复后 | 根因 / 处理 |
 | --- | --- | --- | --- |
-| `Api::new` | 2286ms | 1365ms | 内置词典从「每词 2 次 SQLite 连接」改为一次读已有键 + 一个事务写缺失 |
+| `Api::new` | 2286ms | ~40ms | 内置词典从「每词 2 次 SQLite 连接」改为一次读已有键 + 一个事务写缺失；2026-12-04 再把 4 项冷聚合全部移出同步段 → 只剩 init_db + 词典 |
 | `get_app_info` | 32ms | 18ms | 5 个 settings key 改为一次 `all_settings` |
 | `get_stats` | 110ms | 26ms | 黑名单从 ~150 个 GLOB/LIKE 条件改为「隐藏 file_id 主键 NOT IN」，按数据指纹缓存 |
 | `get_continue_watching` | 528ms / 58ms | 75ms / 73ms | 启动预热剧集树；不再由首页首次构建触发 |
@@ -85,6 +85,10 @@
 4. 封面展示原先加载原图：测试库 295 张合计 123.6MB（中位数 419KB / p90 793KB）。现在后端预生成 400px JPEG q80 到 `<数据目录>/thumbs`，返回本地 HTTP 回环短 URL；缩略图合计 8.0MB（中位数 28KB / p90 37KB），启动后台预热，冷生成 530ms/40 张、命中 34ms。2026-12-03 实测本机 wry/WebView2 不发起 `mv://localhost/__thumb/...` 子资源请求；改 data URI 后图片能显示，但冷启动预热 171 张占住 WebView JS 线程（5 秒截图还停在总览）。最终改为进程内 `TcpListener::bind("127.0.0.1:0")`，页面与缩略图同源 HTTP，短 URL 过 IPC，图片由 WebView 原生并行加载。无鼠标截图 `data/_uicheck/shots/CHECK-03-媒体库.png`、`CHECK-05-剧集墙.png` 已确认真实海报正常显示。
 
 冷启动还有一处前端态：即使 Rust 已预热磁盘缩略图，`coverUriCache` 仍是空的。本地 HTTP 短 URL 后单次传输只有 KB 级，现在 `init()` 首页可用后 `setTimeout(() => void warmCoverCache(), 0)`，用同一个 `coverUris()` helper 后台补齐缓存，用户切页直接命中；`tests/test_ui_open_perf.py` 守护预热顺序。
+
+5. **启动等 7.4 秒的白色空窗（2026-12-04「启动的时候有点慢」）**：`Api::new` 曾同步跑 4 项全库冷聚合——剧集树 3057ms / 剧集墙 2178ms / 追剧列表 1765ms / 看过目录 672ms，合计 7418ms，全在 WebView 建好之前同步执行，窗口起来后约 7 秒白屏点不动。缓存是进程内存 + 20s TTL，进程重启必失效，所以每次启动都要重算。修法：① `Api::new` 只留 `init_db` + 内置词典（约 40ms），窗口立即进事件循环；② 4 项聚合丢后台线程。依赖约束：`get_poster_wall` 内部调 `build_series_tree_cached`，不能四路全并行（否则树构建两遍 + 缓存写竞争），正确结构是**三路并行（树 / 追剧 / 看过目录）+ 剧集墙等树 join**。实测隔离库临时副本：串行 7418ms → 关键路径 4868ms（三路并行 2800ms + 墙等树 2068ms），全在后台；冷启动窗口可见 966ms。`perf_probe.rs` 的 `init_breakdown_on_test_db` / `parallel_prewarm_critical_path_on_test_db`（均 `#[ignore]`）可复测；`tests/test_ui_open_perf.py::test_boot_prewarm_is_background_and_parallel` 守护结构。
+
+   附：离屏截图工具 `PrintWindow` 在窗口未激活到前台时抓不到 WebView 合成层，会得到纯白图——这是截图工具的局限，不是软件白屏；验证 WebView 渲染必须先 `activate()` 把窗口置前。另 `--view=library` 诊断参数在 `window.pywebview.api` 未就绪的 1200ms 时可能跳过，功能验证以 API 直调为准。
 
 用户实测慢时窗口进程还是 22:17 启动的旧 debug 二进制，而修复版 exe 23:16 才生成——**必须重启窗口才生效**。
 
