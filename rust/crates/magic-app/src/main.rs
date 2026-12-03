@@ -16,6 +16,9 @@ mod system_api;
 mod wall_cache;
 mod write_api;
 
+#[cfg(test)]
+mod perf_probe;
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

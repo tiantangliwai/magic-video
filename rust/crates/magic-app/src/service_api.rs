@@ -80,12 +80,24 @@ fn work_labels(ctx: &DbCtx) -> std::collections::HashMap<String, String> {
 }
 
 /// Python `_version_index()`：同 (作品,季,集) 的多文件版本索引。
-fn version_index(ctx: &DbCtx) -> std::collections::HashMap<(String, i64, i64), Vec<Value>> {
-    let rows = db_rows(&ctx.path, concat!(
+/// 只查当前页出现的标题：旧实现每次都把 2000+ 行全捞出来再建索引，
+/// 是媒体库平铺页几百毫秒的主要来源。
+fn version_index(ctx: &DbCtx, titles: &[String]) -> std::collections::HashMap<(String, i64, i64), Vec<Value>> {
+    let mut sql = String::from(concat!(
         "SELECT COALESCE(NULLIF(TRIM(COALESCE(title_cn, title_guess)), ''), filename) AS t, ",
         "COALESCE(season_no, 0) AS s, episode_no AS e, id, filename ",
-        "FROM media_files WHERE COALESCE(deleted_at, '') = '' AND episode_no IS NOT NULL ",
-        "ORDER BY COALESCE(size, 0) DESC, id"), &[]);
+        "FROM media_files WHERE COALESCE(deleted_at, '') = '' AND episode_no IS NOT NULL"));
+    let mut params: Vec<Value> = Vec::new();
+    if !titles.is_empty() {
+        let marks = vec!["?"; titles.len()].join(",");
+        sql.push_str(&format!(
+            " AND (title_cn IN ({m}) OR title_guess IN ({m}) OR filename IN ({m}))", m = marks));
+        for _ in 0..3 {
+            params.extend(titles.iter().cloned().map(Value::String));
+        }
+    }
+    sql.push_str(" ORDER BY COALESCE(size, 0) DESC, id");
+    let rows = db_rows(&ctx.path, &sql, &params);
     let mut idx: std::collections::HashMap<(String, i64, i64), Vec<Value>> = std::collections::HashMap::new();
     for r in rows {
         let t = r.get("t").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -102,7 +114,16 @@ fn version_index(ctx: &DbCtx) -> std::collections::HashMap<(String, i64, i64), V
 
 /// 给平铺行补 versions（对齐 `_attach_versions`）。
 fn attach_versions(ctx: &DbCtx, rows: &mut [Value]) {
-    let idx = version_index(ctx);
+    let mut titles = std::collections::HashSet::new();
+    for row in rows.iter() {
+        if let Some(t) = ["title_cn", "title_guess", "filename"].iter()
+            .find_map(|k| row.get(*k).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()))
+        {
+            titles.insert(t.to_string());
+        }
+    }
+    let titles: Vec<String> = titles.into_iter().collect();
+    let idx = version_index(ctx, &titles);
     if idx.is_empty() { return; }
     for row in rows.iter_mut() {
         let ep = match row.get("episode_no").and_then(|v| v.as_i64()) { Some(e) => e, None => continue };
@@ -245,10 +266,17 @@ pub fn dispatch(ctx: &DbCtx, name: &str, args: &[Value]) -> Option<(bool, Value)
         }
         "get_directories" => magic_service::get_directories(&ctx.path),
         "get_watchlist" => {
-            let media = magic_watchlist::media_haystacks(&ctx.path, &ctx.state, &std::collections::HashMap::new())
-                .unwrap_or_default();
-            magic_watchlist::items(&ctx.path, &str_arg(args, 0, ""), &media, &std::collections::HashMap::new())
-                .unwrap_or_else(|e| json!({"ok": false, "error": e}))
+            let keyword = str_arg(args, 0, "");
+            let fp = super::wall_cache::fingerprint(&ctx.path);
+            let key = format!("watchlist|{}|{}", keyword, fp);
+            if let Some(v) = super::wall_cache::get("watchlist", &fp, &key) { v } else {
+                let media = magic_watchlist::media_haystacks(&ctx.path, &ctx.state, &std::collections::HashMap::new())
+                    .unwrap_or_default();
+                let v = magic_watchlist::items(&ctx.path, &keyword, &media, &std::collections::HashMap::new())
+                    .unwrap_or_else(|e| json!({"ok": false, "error": e}));
+                super::wall_cache::put(&key, &fp, "watchlist", &v);
+                v
+            }
         }
         "scrape_cache_stats" => magic_service::scrape_cache_stats(&ctx.path, &ctx.now),
         "get_media_files" => magic_service::get_media_files(&ctx.path, &str_arg(args, 0, ""), int_arg(args, 1, 300), &ctx.pref, &ctx.state),

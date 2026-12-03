@@ -25,12 +25,45 @@ impl Api {
         let _ = magic_db::init_db(&db_path, &super::config::defaults());
         let ictx = super::import_api::ImportCtx::new(&resource_dir, &data_dir);
         super::import_api::ensure_builtin_loaded(&ictx);
-        Self {
+        // 首屏预热：剧集树与剧集墙都是纯 DB 聚合，首次构建比后续命中慢一个数量级。
+        // 在窗口创建前先填进进程缓存，用户点进首页 / 媒体库 / 剧集墙时直接走毫秒路径。
+        let dbctx = super::service_api::DbCtx::new(&data_dir);
+        let _ = super::service_api::build_series_tree_cached(&dbctx);
+        // 追剧列表与看过的目录都要扫全库做锚点匹配，同样提前填缓存。
+        let _ = super::service_api::dispatch(&dbctx, "get_watchlist", &[json!("")]);
+        let mctx = super::misc_api::MiscCtx::new(&data_dir);
+        let _ = super::misc_api::dispatch(&mctx, "watched_folders", &[]);
+        let pctx = super::poster_api::PosterCtx::new(&data_dir, &resource_dir);
+        let wall = super::poster_api::dispatch(&pctx, "get_poster_wall", &[json!({
+            "keyword": "", "source": "all", "match_state": "",
+        })]).map(|(_, v)| v).unwrap_or(Value::Null);
+        let cover_titles: Vec<String> = wall.get("covers").and_then(|v| v.as_object())
+            .map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        let api = Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
             resource_dir,
             data_dir,
             theme_sink: None,
+        };
+        // 缩略图生成是纯 I/O + 图片解码，放进后台线程：主界面立刻可用，
+        // 首次点剧集墙 / 媒体库时 URI 缓存通常已填好；测试里跳过，避免临时库提前回收。
+        #[cfg(not(test))]
+        if !cover_titles.is_empty() {
+            let data_dir = api.data_dir.clone();
+            let resource_dir = api.resource_dir.clone();
+            std::thread::spawn(move || {
+                let db = data_dir.join("library.db").to_string_lossy().to_string();
+                let _ = super::cover_api::data_uris(
+                    &cover_titles, &db,
+                    &data_dir.join("covers"),
+                    &resource_dir.join("assets").join("covers"),
+                    &data_dir,
+                );
+            });
         }
+        #[cfg(test)]
+        let _ = cover_titles;
+        api
     }
 
     pub fn with_theme_sink(mut self, sink: ThemeSink) -> Self {
@@ -119,9 +152,12 @@ impl Api {
     fn get_app_info(&self, _args: &[Value]) -> (bool, Value) {
         // 对齐 app/api.py::get_app_info。零 Python：python 字段标注 rust 后端版本。
         let db = self.db_path().to_string_lossy().to_string();
-        let empty = std::collections::HashMap::new();
+        // 一次连接读回全部设置：旧实现每个 key 都开一次 SQLite，首屏 5 个 key 就要几十毫秒。
+        let settings = magic_db::all_settings(&db, &std::collections::HashMap::new()).unwrap_or_default();
         let gs = |k: &str| -> String {
-            magic_db::get_setting(&db, k, None, &empty).ok().flatten().unwrap_or_default()
+            settings.get(k)
+                .map(|v| match v { Value::String(s) => s.clone(), _ => v.to_string() })
+                .unwrap_or_default()
         };
         let theme = {
             let t = gs("theme").trim().to_lowercase();
@@ -447,11 +483,14 @@ impl Api {
     /// 绝不让前端停在「检测中…」。
     fn process_status(&self) -> (bool, Value) {
         let db = self.db_path().to_string_lossy().to_string();
-        let defaults = std::collections::HashMap::new();
+        // 后台页一次要读十几个 settings：批量读避免十几次 SQLite connect。
+        let settings = magic_db::all_settings(&db, &std::collections::HashMap::new()).unwrap_or_default();
         let gs = |k: &str| -> String {
-            magic_db::get_setting(&db, k, None, &defaults).ok().flatten().unwrap_or_default()
+            settings.get(k)
+                .map(|v| match v { Value::String(s) => s.clone(), _ => v.to_string() })
+                .unwrap_or_default()
         };
-        let hb = self.daemon_heartbeat();
+        let hb = gs("daemon_heartbeat").parse::<i64>().unwrap_or(0);
         let daemon_running = hb > 0 && Self::now_secs() - hb <= 6;
         let auto_start = {
             let v = gs("daemon_auto_start");

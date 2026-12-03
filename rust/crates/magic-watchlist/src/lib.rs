@@ -582,31 +582,41 @@ pub fn move_top(db_path: &str, item_id: &Value) -> Result<Value, String> {
     Ok(serde_json::json!({"ok": true, "moved": true}))
 }
 
-/// `_media_haystacks`：读全库 + blacklist 粗筛（state 由调用方注入）+ 派生字段。
+/// `_media_haystacks`：读全库 + 黑名单过滤（state 由调用方注入）+ 派生字段。
+/// 黑名单在这里用 Rust 精筛一次，不再展开成上百个 GLOB/LIKE 条件交给 SQLite：
+/// 追剧列表每次都要扫全库，那段 SQL 粗筛曾是 300ms 级的主要来源。
 pub fn media_haystacks(
     db_path: &str,
     state: &magic_blacklist::State,
     _defaults: &HashMap<String, String>,
 ) -> Result<Vec<MediaRow>, String> {
-    let (clause, clause_params) = magic_blacklist::sql_clause("f", state);
-    let mut sql = String::from(
-        "SELECT f.id, f.filename, f.path, f.title_raw, f.title_guess, f.title_cn, \
-         f.season_no, f.episode_no, \
-         COALESCE(f.title_cn, f.title_guess, f.filename) AS display_title, \
-         COALESCE(p.completed, 0) AS completed \
-         FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id \
-         WHERE COALESCE(f.deleted_at, '') = ''"
-    );
-    if !clause.is_empty() {
-        sql.push_str(" AND ");
-        sql.push_str(&clause);
+    let rows = magic_db::rows(db_path, concat!(
+        "SELECT f.id, f.filename, f.path, f.title_raw, f.title_guess, f.title_cn, ",
+        "f.season_no, f.episode_no, ",
+        "COALESCE(f.title_cn, f.title_guess, f.filename) AS display_title, ",
+        "COALESCE(p.completed, 0) AS completed ",
+        "FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id ",
+        "WHERE COALESCE(f.deleted_at, '') = ''"
+    ), &[])?;
+    if state.active() {
+        let keys = magic_blacklist::filter_default_keys();
+        let mut kept = Vec::with_capacity(rows.len());
+        for row in rows {
+            let parts: Vec<String> = keys.iter()
+                .filter(|k| row.contains_key(*k))
+                .map(|k| py_str(row.get(k)))
+                .collect();
+            if magic_blacklist::match_text(&parts.join("\n"), state)
+                || magic_blacklist::path_hit(&py_str(row.get("path")), state)
+            {
+                continue;
+            }
+            kept.push(row);
+        }
+        Ok(kept.iter().map(MediaRow::from_db).collect())
+    } else {
+        Ok(rows.iter().map(MediaRow::from_db).collect())
     }
-    let mut p: Vec<Value> = Vec::new();
-    for x in clause_params {
-        p.push(Value::String(x));
-    }
-    let rows = magic_db::rows(db_path, &sql, &p)?;
-    Ok(rows.iter().map(MediaRow::from_db).collect())
 }
 
 /// `items`：追剧列表全量 + 本地匹配。

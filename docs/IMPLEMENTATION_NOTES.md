@@ -58,6 +58,26 @@
 - 媒体库/剧集墙：`api._MEDIA_CACHE` 20s，键 = `_db_signature()`（库路径 + `db.write_count()` + 行数/MAX(id)/SUM(LENGTH)/软删数），禁止用文件 mtime（守护每 3 秒写进度，mtime 永远变）。三处固定热点：`library_tree._is_tech_token` 预编译正则（原来每次 `re.escape()` 冲掉 re 缓存）、`covers.resolve_cover_many()` 批量（原来逐张重建索引 + stat）、`db.get_conn()` 的 WAL 按库路径只设一次。实测剧集墙 1105→257ms（缓存 7ms）、媒体库树 511→177ms（6ms）。
 - 匹配索引缓存键不含 `db.write_count()`（守护每3秒写进度，带上等于每3秒重算200ms）；`watched_list` 指纹进 `_data_fingerprint()`。
 
+### Rust 全量接口体检（release / data/_test 临时副本 / 2105 文件 · 874 追剧项）
+
+`rust/crates/magic-app/src/perf_probe.rs`（`#[cfg(test)]`，只复制测试库到临时目录）逐接口计时。修复前后主路径：
+
+| 接口 | 修复前 | 修复后 | 根因 / 处理 |
+| --- | --- | --- | --- |
+| `Api::new` | 2286ms | 1365ms | 内置词典从「每词 2 次 SQLite 连接」改为一次读已有键 + 一个事务写缺失 |
+| `get_app_info` | 32ms | 18ms | 5 个 settings key 改为一次 `all_settings` |
+| `get_stats` | 110ms | 26ms | 黑名单从 ~150 个 GLOB/LIKE 条件改为「隐藏 file_id 主键 NOT IN」，按数据指纹缓存 |
+| `get_continue_watching` | 528ms / 58ms | 75ms / 73ms | 启动预热剧集树；不再由首页首次构建触发 |
+| `get_media_files_page` | 238ms | 83ms | 版本索引只查当前页标题；黑名单隐藏 id 缓存键改为稳定值（HashMap Debug 随机序曾导致每轮 miss） |
+| `get_poster_wall` | 372ms / 31ms | 51ms / 51ms | 启动预热，首屏即命中缓存 |
+| `cover_data_uris ×40` | 640ms / 61ms | 659ms / 48ms | 首次生成缩略图仍慢，但启动后台预热 + 进程内 URI 缓存；前端分批绘画不受阻 |
+| `watched_folders` | 196ms | 52ms | 目录匹配结果按指纹缓存；`media_haystacks` 黑名单精筛从 SQL 移到 Rust |
+| `get_watchlist` | 307ms | 52ms | 同上 + 启动预热 |
+| `dictionary_status` | 74ms | 51ms | 4 个 COUNT 合并成一次查询；内置词条数用 `OnceLock` |
+| `process_status` | 65ms | 23ms | 十几个 settings key 一次批量读 |
+
+约束：指纹必须包含 `watchlist` 的下载状态 / 顺序 / 更新时间和 `directories` 路径，否则追剧列表改动后缓存不失效；但**不能**包含 `watch_progress`，否则守护每 3 秒写进度会击穿所有缓存。缩略图 URI 缓存 key 带封面文件 `mtime_ns+size`，换图自动失效。
+
 ## 7. 测试与版本（细节）
 
 - `run_tests.py` + tests/ 863 个 unittest（test_websearch 20 / test_poster_watched 14 / test_blacklist +17 / test_player_controls +7 / test_concurrency 10 / test_listimport 21 / test_cache_keys 7 / test_stats 25）。IsolatedDbTestCase 临时 SQLite + mock search_online，不碰真实库/网络，`reset_module_state()` 清 `api._MEDIA_CACHE` / `websearch.clear_cache()` / `blacklist.invalidate()` / `metadata._LAST_CALL` / `metadata._PAUSED_UNTIL`（限速状态跨用例泄漏会让"该发包却没发包"）。只统计总数用 `TestLoader().discover()`，不算跑全量。快照 `D:\magicvideo\test_last.json`。

@@ -8,7 +8,9 @@
 //! 铁律：所有 DB 读走 magic-db 原语，接收显式 db_path，可在隔离库 parity；
 //! 只读，不改库；黑名单只隐藏行。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration as StdDuration, Instant};
 
 use magic_blacklist::State as BlacklistState;
 use serde_json::{json, Map, Value};
@@ -39,6 +41,62 @@ fn query_row(path: &str, sql: &str, params: &[Value]) -> Option<Value> {
         .ok()
         .flatten()
         .map(hashmap_to_value)
+}
+
+/// 黑名单 SQL 粗筛的快路径。
+///
+/// 旧做法把 50 个词展开成 ~150 个 GLOB/LIKE 条件塞进每条 SQL，SQLite 要在 2000+
+/// 行上逐条件求值，媒体库分页一次要 200ms。这里改为：按数据指纹 + 黑名单快照
+/// 在 Rust 里算一次「该隐藏的 file_id」，之后查询只走 `id NOT IN (...)`（主键索引）。
+/// 语义仍由 magic_blacklist::filter_rows 精筛保证，只隐藏行、不删行。
+fn blacklist_clause(db_path: &str, alias: &str, state: &BlacklistState) -> (String, Vec<Value>) {
+    if !state.active() {
+        return (String::new(), Vec::new());
+    }
+    let fp = magic_db::row(db_path, concat!(
+        "SELECT COUNT(*) AS n, COALESCE(MAX(id),0) AS max_id, ",
+        "COALESCE(SUM(LENGTH(COALESCE(filename,'')) + LENGTH(COALESCE(title_guess,'')) ",
+        "+ LENGTH(COALESCE(title_cn,'')) + LENGTH(COALESCE(path,''))),0) AS len ",
+        "FROM media_files"), &[])
+        .ok().flatten().unwrap_or_default();
+    // 不能用 HashMap 的 Debug 当 key：Rust HashMap 迭代顺序随机，每次都会 miss，
+    // 导致 2000+ 行黑名单精筛反复重算（曾让媒体库分页停在 120ms）。
+    let fp = format!("{}|{}|{}|{}|{}|{}",
+        fp.get("n").and_then(|v| v.as_i64()).unwrap_or(0),
+        fp.get("max_id").and_then(|v| v.as_i64()).unwrap_or(0),
+        fp.get("len").and_then(|v| v.as_i64()).unwrap_or(0),
+        state.enabled, state.keywords.join(","), state.paths.join(","));
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Vec<i64>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let hidden = if let Some((at, ids)) = cache.lock().ok()
+        .and_then(|g| g.get(&fp).map(|(a, b)| (*a, b.clone())))
+        .filter(|(at, _)| at.elapsed() < StdDuration::from_secs(20))
+    {
+        let _ = at;
+        ids
+    } else {
+        let rows: Vec<Value> = magic_db::rows(db_path,
+            "SELECT id, filename, title_guess, title_cn, path FROM media_files", &[])
+            .unwrap_or_default().into_iter().map(hashmap_to_value).collect();
+        let kept = magic_blacklist::filter_rows(&rows, &magic_blacklist::filter_default_keys(), state);
+        let kept_ids: HashSet<i64> = kept.iter()
+            .filter_map(|r| r.get("id").and_then(|v| v.as_i64())).collect();
+        let hidden: Vec<i64> = rows.iter()
+            .filter_map(|r| r.get("id").and_then(|v| v.as_i64()))
+            .filter(|id| !kept_ids.contains(id)).collect();
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(fp, (Instant::now(), hidden.clone()));
+            if guard.len() > 32 { guard.clear(); }
+        }
+        hidden
+    };
+    if hidden.is_empty() {
+        (String::new(), Vec::new())
+    } else {
+        let marks = vec!["?"; hidden.len()].join(",");
+        (format!("{alias}.id NOT IN ({marks})"),
+         hidden.into_iter().map(Value::from).collect())
+    }
 }
 
 /// Python `int(v or 0)` 容错版。
@@ -159,7 +217,7 @@ pub fn get_versions(db_path: &str, file_id: i64) -> Value {
 
 /// `get_stats`：5 个计数字段，黑名单粗筛。
 pub fn get_stats(db_path: &str, state: &BlacklistState) -> Value {
-    let (ban_sql, ban_params) = magic_blacklist::sql_clause("f", state);
+    let (ban_sql, ban_params) = blacklist_clause(db_path, "f", state);
     let files_where = if ban_sql.is_empty() {
         String::new()
     } else {
@@ -186,9 +244,7 @@ pub fn get_stats(db_path: &str, state: &BlacklistState) -> Value {
     // Python tuple(ban_params) * 3：同一组参数重复三次。
     let mut params: Vec<Value> = Vec::new();
     for _ in 0..3 {
-        for p in &ban_params {
-            params.push(Value::String(p.clone()));
-        }
+        params.extend(ban_params.iter().cloned());
     }
     query_row(db_path, &sql, &params).unwrap_or_else(|| json!({}))
 }
@@ -656,7 +712,7 @@ pub fn scrape_cache_stats(db_path: &str, now: &str) -> Value {
 pub fn get_media_files(db_path: &str, keyword: &str, limit: i64, pref: &str, state: &BlacklistState) -> Value {
     let like = format!("%{}%", keyword.trim());
     let expr = display_title_expr(pref);
-    let (ban_sql, ban_params) = magic_blacklist::sql_clause("f", state);
+    let (ban_sql, ban_params) = blacklist_clause(db_path, "f", state);
     let mut sql = format!(concat!(
         "SELECT f.*, {expr} AS display_title, ",
         "p.position_ms, p.percent, p.completed, p.last_played_at ",
@@ -673,9 +729,7 @@ pub fn get_media_files(db_path: &str, keyword: &str, limit: i64, pref: &str, sta
         Value::String(like.clone()), Value::String(like.clone()),
         Value::String(like.clone()), Value::String(like),
     ];
-    for p in &ban_params {
-        params.push(Value::String(p.clone()));
-    }
+    params.extend(ban_params);
     params.push(Value::from(limit));
     Value::Array(query_rows(db_path, &sql, &params))
 }
@@ -742,7 +796,7 @@ fn media_sort_expr(sort: &str) -> &'static str {
 /// 复刻 `_media_filters`：返回 (where, params)。ban 条件在此加入。
 /// covered_ids: None = 未启用封面筛选；Some(v) = 筛选结果（with_cover/no_cover）。
 fn media_filters(
-    options: &Value, pref: &str, state: &BlacklistState, covered_ids: Option<&[i64]>,
+    db_path: &str, options: &Value, pref: &str, state: &BlacklistState, covered_ids: Option<&[i64]>,
 ) -> (String, Vec<Value>) {
     let get_str = |k: &str| -> String {
         options.get(k).map(|v| py_str(Some(v)).trim().to_string()).unwrap_or_default()
@@ -778,13 +832,11 @@ fn media_filters(
         "progress" => conditions.push("COALESCE(p.position_ms, 0) > 0".into()),
         _ => {}
     }
-    // 黑名单：SQL 粗筛（参数顺序在封面之前）
-    let (ban_sql, ban_params) = magic_blacklist::sql_clause("f", state);
+    // 黑名单：预计算隐藏 id（参数顺序在封面之前）
+    let (ban_sql, ban_params) = blacklist_clause(db_path, "f", state);
     if !ban_sql.is_empty() {
         conditions.push(ban_sql);
-        for x in ban_params {
-            params.push(Value::String(x));
-        }
+        params.extend(ban_params);
     }
     // 封面筛选：covered_ids 由 Python 侧解析后注入
     if match_state == "with_cover" || match_state == "no_cover" {
@@ -819,20 +871,20 @@ pub fn media_files_page_rows(
     covered_ids: Option<&[i64]>,
 ) -> Value {
     // total_all：只按黑名单口径（Python 1410-1413 单独查，与 where 不同）
-    let (ban_sql, ban_params) = magic_blacklist::sql_clause("f", state);
+    let (ban_sql, ban_params) = blacklist_clause(db_path, "f", state);
     let mut sql_all = String::from("SELECT COUNT(*) FROM media_files f");
     let mut p_all: Vec<Value> = Vec::new();
     if !ban_sql.is_empty() {
         sql_all.push_str(" WHERE ");
         sql_all.push_str(&ban_sql);
-        p_all = ban_params.into_iter().map(Value::String).collect();
+        p_all = ban_params;
     }
     let total_all = query_row(db_path, &sql_all, &p_all)
         .and_then(|r| r.get("COUNT(*)").cloned())
         .map(|v| int_or(Some(&v), 0))
         .unwrap_or(0);
 
-    let (where_sql, params) = media_filters(options, pref, state, covered_ids);
+    let (where_sql, params) = media_filters(db_path, options, pref, state, covered_ids);
     let total_before = query_row(
         db_path,
         &format!("SELECT COUNT(*) FROM media_files f LEFT JOIN watch_progress p ON p.file_id = f.id WHERE {}", where_sql),
@@ -889,7 +941,7 @@ pub fn media_tree_rows(
     state: &BlacklistState,
     covered_ids: Option<&[i64]>,
 ) -> Value {
-    let (where_sql, params) = media_filters(options, pref, state, covered_ids);
+    let (where_sql, params) = media_filters(db_path, options, pref, state, covered_ids);
     let expr = display_title_expr(pref);
     let sql = format!(concat!(
         "SELECT f.id, f.dir_id, f.path, f.filename, f.size, f.title_raw, ",
@@ -917,7 +969,7 @@ pub fn media_wall_rows(
     state: &BlacklistState,
     covered_ids: Option<&[i64]>,
 ) -> Value {
-    let (where_sql, params) = media_filters(options, pref, state, covered_ids);
+    let (where_sql, params) = media_filters(db_path, options, pref, state, covered_ids);
     let expr = display_title_expr(pref);
     let sql = format!(concat!(
         "SELECT f.id, f.dir_id, f.path, f.filename, f.title_raw, f.title_guess, ",

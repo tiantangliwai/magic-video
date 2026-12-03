@@ -554,7 +554,15 @@ pub fn dispatch(ctx: &MiscCtx, name: &str, args: &[Value]) -> Option<(bool, Valu
         "dismiss_missing" => dismiss_missing(ctx, args),
         "diagnose_library" => Ok(diagnose_library(ctx)),
         "list_backups" => Ok(list_backups(ctx)),
-        "watched_folders" => Ok(watched_folders(ctx)),
+        "watched_folders" => {
+            let fp = super::wall_cache::fingerprint(&ctx.db_path);
+            let key = format!("watched_folders|{}", fp);
+            if let Some(v) = super::wall_cache::get("watched_folders", &fp, &key) { Ok(v) } else {
+                let v = watched_folders(ctx);
+                super::wall_cache::put(&key, &fp, "watched_folders", &v);
+                Ok(v)
+            }
+        }
         "set_embed_player" => Ok(set_embed_player(ctx, args)),
         "player_adjacent" => Ok(player_adjacent(ctx, args)),
         "get_delete_candidates" => Ok(get_delete_candidates(ctx, args)),

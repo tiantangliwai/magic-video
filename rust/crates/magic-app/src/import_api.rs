@@ -119,7 +119,24 @@ fn builtin_items(ctx: &ImportCtx) -> Vec<Value> {
 }
 
 /// 对齐 metadata.ensure_builtin_loaded：INSERT OR IGNORE，不覆盖用户修正。
+/// 启动时一次性读已有键 + 一个事务写缺失项；旧实现每个 key 都开两次 SQLite
+/// 连接（SELECT + INSERT），几千词条能把冷启动拖到 2 秒以上。
 pub(crate) fn ensure_builtin_loaded(ctx: &ImportCtx) {
+    let existing_alias: std::collections::HashSet<String> = magic_db::rows(
+        &ctx.db_path, "SELECT lower(raw_title) AS k FROM name_alias", &[],
+    ).unwrap_or_default().into_iter()
+        .filter_map(|r| r.get("k").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+    let existing_subject: std::collections::HashSet<String> = magic_db::rows(
+        &ctx.db_path, "SELECT CAST(bgm_id AS TEXT) AS k FROM subjects WHERE bgm_id IS NOT NULL", &[],
+    ).unwrap_or_default().into_iter()
+        .filter_map(|r| r.get("k").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+
+    let mut stmts: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut queued_alias: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut queued_subject: std::collections::HashSet<String> = std::collections::HashSet::new();
+
     for entry in builtin_items(ctx) {
         let cn = sval(entry.get("title_cn"));
         let orig = sval(entry.get("title_orig"));
@@ -129,41 +146,30 @@ pub(crate) fn ensure_builtin_loaded(ctx: &ImportCtx) {
         }
         for key in keys {
             let key = key.trim().to_string();
-            if key.is_empty() {
-                continue;
-            }
-            let found = magic_db::scalar(
-                &ctx.db_path,
-                "SELECT 1 FROM name_alias WHERE lower(raw_title) = lower(?)",
-                &[json!(key)],
-            ).ok().map(|v| !v.is_null()).unwrap_or(false);
-            if found {
-                continue;
-            }
-            let _ = magic_db::execute(
-                &ctx.db_path,
+            if key.is_empty() { continue; }
+            let lower = key.to_lowercase();
+            if existing_alias.contains(&lower) || !queued_alias.insert(lower) { continue; }
+            stmts.push((
                 "INSERT OR IGNORE INTO name_alias(raw_title, title_cn, title_orig, source, verified) \
-                 VALUES (?, ?, ?, 'builtin', 1)",
-                &[json!(key), json!(cn), json!(if orig.is_empty() { Value::Null } else { Value::String(orig.clone()) })],
-            );
+                 VALUES (?, ?, ?, 'builtin', 1)".to_string(),
+                vec![json!(key), json!(cn),
+                     json!(if orig.is_empty() { Value::Null } else { Value::String(orig.clone()) })],
+            ));
         }
         let bgm = entry.get("bgm_id").cloned().unwrap_or(Value::Null);
-        if bgm.is_null() {
-            continue;
-        }
-        let exists = magic_db::scalar(
-            &ctx.db_path, "SELECT 1 FROM subjects WHERE bgm_id = ?", &[bgm.clone()],
-        ).ok().map(|v| !v.is_null()).unwrap_or(false);
-        if !exists {
-            let _ = magic_db::execute(
-                &ctx.db_path,
-                "INSERT INTO subjects(bgm_id, title_cn, title_orig, season_no, source, confidence, verified) \
-                 VALUES (?, ?, ?, ?, 'builtin', 0.9, 1)",
-                &[bgm, json!(cn),
-                  json!(if orig.is_empty() { Value::Null } else { Value::String(orig.clone()) }),
-                  entry.get("season_no").cloned().unwrap_or(Value::Null)],
-            );
-        }
+        if bgm.is_null() { continue; }
+        let bgm_key = bgm.to_string();
+        if existing_subject.contains(&bgm_key) || !queued_subject.insert(bgm_key) { continue; }
+        stmts.push((
+            "INSERT INTO subjects(bgm_id, title_cn, title_orig, season_no, source, confidence, verified) \
+             VALUES (?, ?, ?, ?, 'builtin', 0.9, 1)".to_string(),
+            vec![bgm, json!(cn),
+                 json!(if orig.is_empty() { Value::Null } else { Value::String(orig.clone()) }),
+                 entry.get("season_no").cloned().unwrap_or(Value::Null)],
+        ));
+    }
+    if !stmts.is_empty() {
+        let _ = magic_db::transaction_immediate(&ctx.db_path, &stmts);
     }
 }
 
@@ -473,24 +479,27 @@ fn read_import_file(args: &[Value]) -> Value {
 
 fn dictionary_status(ctx: &ImportCtx, args: &[Value]) -> Value {
     let _ = args;
-    let scalar_int = |sql: &str| -> i64 {
-        magic_db::scalar(&ctx.db_path, sql, &[])
-            .ok().and_then(|v| v.as_i64()).unwrap_or(0)
-    };
-    let alias_total = scalar_int("SELECT COUNT(*) FROM name_alias");
-    let builtin = scalar_int("SELECT COUNT(*) FROM name_alias WHERE source = 'builtin'");
-    let unmatched_media = scalar_int(
-        "SELECT COUNT(*) FROM media_files WHERE title_cn IS NULL \
-         AND COALESCE(title_guess, title_raw) IS NOT NULL",
-    );
-    let unmatched_watched = scalar_int(
-        "SELECT COUNT(*) FROM watched_list WHERE title_cn IS NULL OR title_cn = ''",
-    );
+    // 四个 COUNT 合并成一次查询；旧实现每次开 4 次连接，切扫描页要几十毫秒。
+    let counts = magic_db::row(&ctx.db_path, concat!(
+        "SELECT ",
+        "(SELECT COUNT(*) FROM name_alias) AS alias_total, ",
+        "(SELECT COUNT(*) FROM name_alias WHERE source='builtin') AS builtin, ",
+        "(SELECT COUNT(*) FROM media_files WHERE title_cn IS NULL ",
+        " AND COALESCE(title_guess, title_raw) IS NOT NULL) AS unmatched_media, ",
+        "(SELECT COUNT(*) FROM watched_list WHERE title_cn IS NULL OR title_cn='') AS unmatched_watched"
+    ), &[]).ok().flatten().unwrap_or_default();
+    let c = |k: &str| counts.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+    let alias_total = c("alias_total");
+    let builtin = c("builtin");
+    let unmatched_media = c("unmatched_media");
+    let unmatched_watched = c("unmatched_watched");
+    static BUILTIN_COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let builtin_terms = *BUILTIN_COUNT.get_or_init(|| builtin_items(ctx).len());
     let mode = magic_db::get_setting(
         &ctx.db_path, "metadata_source", Some(&json!("cache_first")), &HashMap::new(),
     ).ok().flatten().unwrap_or_else(|| "cache_first".to_string());
     json!({
-        "builtin_terms": builtin_items(ctx).len(),
+        "builtin_terms": builtin_terms,
         "alias_total": alias_total,
         "builtin": builtin,
         "learned": alias_total - builtin,

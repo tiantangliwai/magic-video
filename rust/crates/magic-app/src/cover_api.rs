@@ -6,9 +6,23 @@ use base64::Engine;
 use magic_media::covers;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const THUMB_MAX_EDGE: u32 = 400;
+
+/// 进程内 data URI 缓存：切页 / 重复取同一批封面时连文件读 + base64 都省掉。
+/// key 带封面文件的 mtime_ns+size，换图后自动失效。
+static URI_CACHE: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+fn cache_uri(key: String, uri: String) -> String {
+    if let Ok(mut guard) = URI_CACHE.lock() {
+        let map = guard.get_or_insert_with(std::collections::HashMap::new);
+        map.insert(key, uri.clone());
+        if map.len() > 512 { map.clear(); }
+    }
+    uri
+}
 
 /// 校验图片字节魔数与大小（对齐 covers.validate_image_bytes）。
 pub fn validate_image_bytes(data: &[u8]) -> (bool, String) {
@@ -52,12 +66,19 @@ pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Pa
         return Err("封面路径越界".to_string());
     }
     let sig = sig(&resolved);
+    let cache_key = format!("{}|{}", resolved.to_string_lossy(), sig);
+    if let Ok(guard) = URI_CACHE.lock() {
+        if let Some(uri) = guard.as_ref().and_then(|m| m.get(&cache_key)) {
+            return Ok(uri.clone());
+        }
+    }
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let thumb_dir = data_dir.join("thumbs");
     let target = thumb_dir.join(format!("{}-{}.jpg", stem, sig));
     if let Ok(bytes) = std::fs::read(&target) {
         if !bytes.is_empty() {
-            return Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
+            let uri = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+            return Ok(cache_uri(cache_key, uri));
         }
     }
     // 封面缓存文件名统一是 .jpg，但内容可能是 PNG / WebP（抓取来源各异）。
@@ -75,7 +96,7 @@ pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Pa
     let part = target.with_extension("jpg.part");
     std::fs::write(&part, &buf).map_err(|e| e.to_string())?;
     std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
-    Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&buf)))
+    Ok(cache_uri(cache_key, format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&buf))))
 }
 
 /// 本机封面查找：season_key → cover_key → 原串，取第一个存在且 >512B 的 .name。

@@ -36,8 +36,22 @@ pub fn fingerprint(db_path: &str) -> String {
     let s = magic_db::scalar(db_path,
         "SELECT COUNT(*) FROM subjects WHERE COALESCE(cover_local,'')<>''", &[])
         .ok().and_then(|v| v.as_i64()).unwrap_or(0);
-    // 把 watched 标题长度与 subjects 封面数塞进同一个槽位
-    let tail = format!("{}-{}", ival(&w, "wl"), s);
+    // 追剧列表的下载状态 / 顺序 / 更新时间会直接改变 get_watchlist 的返回体；
+    // 扫描目录改动会改变 watched_folders 的候选根目录。两者都纳入指纹，
+    // 但纯播放进度写入（watch_progress）仍不纳入，守护不会击穿缓存。
+    let q = magic_db::row(db_path,
+        "SELECT COUNT(*) AS n, COALESCE(MAX(id),0) AS max_id, \
+         COALESCE(SUM(LENGTH(title)),0) AS t, COALESCE(SUM(downloaded),0) AS d, \
+         COALESCE(SUM(sort_order),0) AS ord FROM watchlist", &[])
+        .ok().flatten().unwrap_or_default();
+    let d = magic_db::row(db_path,
+        "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(path)),0) AS p FROM directories", &[])
+        .ok().flatten().unwrap_or_default();
+    let tail = format!("{}-{}-{}-{}-{}-{}-{}",
+        ival(&w, "wl"), s,
+        ival(&q, "n"), ival(&q, "max_id"), ival(&q, "t"), ival(&q, "d") + ival(&q, "ord"),
+        ival(&d, "n") + ival(&d, "p"),
+    );
     format!("{}|{}|{}|{}|{}|{}|{}|{}",
         db_path,
         ival(&m, "n"), ival(&m, "max_id"), ival(&m, "fn"), ival(&m, "cn"), ival(&m, "del"),
