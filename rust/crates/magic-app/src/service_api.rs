@@ -18,10 +18,14 @@ pub struct DbCtx {
 impl DbCtx {
     pub fn new(data_dir: &PathBuf) -> Self {
         let path = data_dir.join("library.db").to_string_lossy().to_string();
-        let empty: HashMap<String, String> = HashMap::new();
+        // 一次连接读回全部 settings：旧实现为 4 个 key 各开一次 SQLite 连接，
+        // 每次 dispatch 都要付 4 次 connect + PRAGMA 开销，是页面切换慢的放大项。
+        let defaults: HashMap<String, Value> = HashMap::new();
+        let settings = magic_db::all_settings(&path, &defaults).unwrap_or_default();
         let gs = |k: &str| -> String {
-            magic_db::get_setting(&path, k, None, &empty)
-                .ok().flatten().unwrap_or_default()
+            settings.get(k)
+                .map(|v| match v { Value::String(s) => s.clone(), _ => v.to_string() })
+                .unwrap_or_default()
         };
         let state = build_state(&gs("video_blacklist"), &gs("video_blacklist_paths"), &gs("blacklist_enabled"));
         let pref = {

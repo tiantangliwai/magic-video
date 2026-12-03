@@ -183,10 +183,10 @@ def modules_for(path: str) -> set[str]:
         "crates/magic-native/": ("tests.test_magic_native",),
         "crates/magic-bridge/": ("tests.test_magic_bridge",),
         "crates/magic-blacklist/": ("tests.test_magic_blacklist",),
-        "crates/magic-watchlist/": ("tests.test_magic_watchlist",),
+        "crates/magic-watchlist/": ("tests.test_magic_watchlist", "tests.test_rust_poster_perf"),
         "crates/magic-io/": ("tests.test_magic_io",),
         "crates/magic-service/": ("tests.test_magic_service",),
-        "crates/magic-app/": ("tests.test_bun_commands", "tests.test_startup"),
+        "crates/magic-app/": ("tests.test_bun_commands", "tests.test_startup", "tests.test_rust_poster_perf"),
     }
     if path.startswith("rust/"):
         for prefix, mods in rust_crate_tests.items():

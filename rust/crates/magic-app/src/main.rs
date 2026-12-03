@@ -13,6 +13,7 @@ mod poster_api;
 mod sync_api;
 mod service_api;
 mod system_api;
+mod wall_cache;
 mod write_api;
 
 use std::borrow::Cow;

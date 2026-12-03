@@ -225,7 +225,7 @@ fn cjk_runs(s: &str) -> Vec<String> {
 }
 
 /// `_build_anchor_index`：中文二字组 → 命中行。
-fn build_anchor_index(media: &[MediaRow]) -> HashMap<String, Vec<usize>> {
+pub fn build_anchor_index(media: &[MediaRow]) -> HashMap<String, Vec<usize>> {
     let mut index: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, row) in media.iter().enumerate() {
         let chars: Vec<char> = row.full_hay.chars().collect();
@@ -320,6 +320,17 @@ pub struct MatchResult {
 /// `match_files`：关键词优先级逐个试，第一个命中即采用；全落空走词序兜底。
 pub fn match_files(title: &str, media: &[MediaRow]) -> MatchResult {
     let anchor = build_anchor_index(media);
+    match_files_with_anchor(title, media, &anchor)
+}
+
+/// 复用已建好的 anchor 索引：批量匹配（如「看过的列表」逐条匹配本地文件）时，
+/// 索引必须整批只建一次。旧实现每调一次 match_files 就重建一次 2105 行的索引，
+/// 138 条看过的记录 = 138 次重建，实测剧集墙首屏要多花 10 秒。
+pub fn match_files_with_anchor(
+    title: &str,
+    media: &[MediaRow],
+    anchor: &HashMap<String, Vec<usize>>,
+) -> MatchResult {
     let mut hits: Vec<usize> = Vec::new();
     let mut keyword = String::new();
     for variant in magic_text::query_variants(title, 6) {

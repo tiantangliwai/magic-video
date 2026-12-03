@@ -76,7 +76,7 @@ impl Api {
             return result;
         }
         // 剧集墙卡片聚合。
-        let pctx = super::poster_api::PosterCtx::new(&self.data_dir);
+        let pctx = super::poster_api::PosterCtx::new(&self.data_dir, &self.resource_dir);
         if let Some(result) = super::poster_api::dispatch(&pctx, name, args) {
             return result;
         }
@@ -353,7 +353,10 @@ impl Api {
             .unwrap_or_default();
         let db = self.db_path().to_string_lossy().to_string();
         let uris = super::cover_api::data_uris(&titles, &db, &self.cover_dir(), &self.assets_cover_dir(), &self.thumbs_dir());
-        (true, json!({"ok": true, "uris": uris}))
+        // 对齐 app/api.py::cover_data_uris：直接返回 {title: data_uri} 字典。
+        // 前端 coverUris() 用 Object.entries(got) 解包，多包一层 {ok,uris} 会让
+        // 每张卡片都查不到封面 → 全部显示占位图（迁移时的静默回归）。
+        (true, uris)
     }
 
     fn cover_is_manual(&self, args: &[Value]) -> (bool, Value) {

@@ -1,7 +1,8 @@
-//! 剧集墙 get_poster_wall（任务 57 续，Step 2）：本地作品卡 + 按季卡聚合。
-//! 封面解析 / watched-only 合成卡 / 双层缓存留后续步骤，先返回空 covers 与默认 cover_status。
+//! 剧集墙 get_poster_wall：本地作品卡 + 按季卡聚合 + 封面批量解析 + 双层缓存。
+//! 对齐 app/api.py::get_poster_wall：卡片标题 → 封面文件名一次解析，绝不逐卡重算索引。
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 const NOISE_WORDS: &[&str] = &[
@@ -12,13 +13,16 @@ const NOISE_WORDS: &[&str] = &[
 pub struct PosterCtx {
     pub db_path: String,
     pub data_dir: PathBuf,
+    /// 资源目录（项目根 / 安装包根），随包封面资产在 `<resource>/assets/covers`。
+    pub resource_dir: PathBuf,
 }
 
 impl PosterCtx {
-    pub fn new(data_dir: &PathBuf) -> Self {
+    pub fn new(data_dir: &PathBuf, resource_dir: &PathBuf) -> Self {
         Self {
             db_path: data_dir.join("library.db").to_string_lossy().to_string(),
             data_dir: data_dir.clone(),
+            resource_dir: resource_dir.clone(),
         }
     }
 }
@@ -154,6 +158,9 @@ fn watched_matches(ctx: &PosterCtx) -> Vec<(Vec<i64>, String)> {
         &magic_db::get_setting(&ctx.db_path, "blacklist_enabled", None, &empty).ok().flatten().unwrap_or_default(),
     );
     let media = magic_watchlist::media_haystacks(&ctx.db_path, &state, &empty).unwrap_or_default();
+    // anchor 索引整批只建一次：旧实现在循环里调 match_files，每条看过的记录
+    // 都重建一次 2105 行的索引，138 条实测多花 ~10 秒（剧集墙首屏慢的主因）。
+    let anchor = magic_watchlist::build_anchor_index(&media);
     let mut out = Vec::new();
     for row in rows {
         for key in ["title_cn", "title"] {
@@ -161,7 +168,7 @@ fn watched_matches(ctx: &PosterCtx) -> Vec<(Vec<i64>, String)> {
             if name.is_empty() {
                 continue;
             }
-            let result = magic_watchlist::match_files(&name, &media);
+            let result = magic_watchlist::match_files_with_anchor(&name, &media, &anchor);
             let ids: Vec<i64> = result.shown.iter().map(|f| int_or(f.get("id"), 0)).collect();
             if !ids.is_empty() {
                 out.push((ids, name));
@@ -201,6 +208,109 @@ fn listed_in_watched_list(group: &Value, cover_titles: &[String], matches: &[(Ve
     })
 }
 
+/// 本机已落库封面 + 随包资产（本机优先），对齐 covers.all_cover_entries。
+fn cover_entries(ctx: &PosterCtx) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for row in magic_db::rows(&ctx.db_path,
+        "SELECT COALESCE(NULLIF(TRIM(title_cn),''), NULLIF(TRIM(title_orig),'')) AS title, \
+         cover_local FROM subjects WHERE COALESCE(cover_local,'')<>'' \
+         ORDER BY (source='manual') DESC, id DESC", &[]).unwrap_or_default() {
+        let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = row.get("cover_local").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !title.is_empty() && !name.is_empty() { entries.push((title, name)); }
+    }
+    // 随包资产：assets/covers/index.json（只读，绝不回写安装目录）
+    let asset_dir = ctx.resource_dir.join("assets").join("covers");
+    let index_path = asset_dir.join("index.json");
+    if let Ok(text) = std::fs::read_to_string(&index_path) {
+        if let Ok(doc) = serde_json::from_str::<Value>(&text) {
+            if let Some(list) = doc.get("covers").and_then(|v| v.as_array()) {
+                for item in list {
+                    let name = item.get("file").and_then(|v| v.as_str()).unwrap_or("");
+                    if name.is_empty() { continue; }
+                    let mut names = vec![item.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string()];
+                    if let Some(aliases) = item.get("aliases").and_then(|v| v.as_array()) {
+                        names.extend(aliases.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                    }
+                    for title in names.into_iter().filter(|s| !s.is_empty()) {
+                        entries.push((title, name.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    entries
+}
+
+/// 一次解析所有卡片候选标题 → {卡片标题: 封面文件名}，文件存在性只查一次。
+fn resolve_covers(ctx: &PosterCtx, pairs: &[(String, Vec<String>)]) -> HashMap<String, String> {
+    let entries = cover_entries(ctx);
+    let index = magic_media::covers::cover_index(&entries);
+    let cover_dir = ctx.data_dir.join("covers");
+    let assets = ctx.resource_dir.join("assets").join("covers");
+    let file_ok = |name: &str| cover_dir.join(name).is_file() || assets.join(name).is_file();
+    let mut out = magic_media::covers::resolve_cover_exact(pairs, &entries, Some(&index), &file_ok);
+
+    // 模糊兜底（对齐 app/covers.py::resolve_cover_many）：只有精确全未命中才走，
+    // 避免把别的作品封面套上来。带季标题不参与模糊，防止第二季糊到第一季。
+    let misses: Vec<&(String, Vec<String>)> = pairs.iter()
+        .filter(|(key, _)| !out.contains_key(key)).collect();
+    if misses.is_empty() { return out; }
+    let fuzzy: Vec<(String, String, String, bool)> = entries.iter()
+        .filter(|(_, name)| file_ok(name))
+        .filter(|(title, _)| !has_season_tail(title))
+        .map(|(title, name)| {
+            let norm = magic_media::covers::norm_key(title);
+            let base = norm_key_strip(title);
+            let short = norm.chars().count() <= 2;
+            (norm, base, name.clone(), short)
+        })
+        .filter(|(norm, _, _, _)| !norm.is_empty())
+        .collect();
+
+    for (key, candidates) in misses {
+        for text in candidates {
+            let a = magic_media::covers::norm_key(text);
+            if a.is_empty() { continue; }
+            let a_base = norm_key_strip(text);
+            let a_short = a.chars().count() <= 2;
+            let mut hit = String::new();
+            for (norm, norm_base, name, norm_short) in &fuzzy {
+                if a == *norm || (!a_base.is_empty() && a_base == *norm_base) {
+                    hit = name.clone();
+                    break;
+                }
+                // 裸子串包含只在双方都不是短标题时允许：否则 K 会命中长作品名
+                if !a_short && !*norm_short && (a.contains(norm.as_str()) || norm.contains(a.as_str())) {
+                    hit = name.clone();
+                    break;
+                }
+            }
+            if !hit.is_empty() { out.insert(key.clone(), hit); break; }
+        }
+    }
+    out
+}
+
+fn has_season_tail(title: &str) -> bool {
+    let t = title.to_lowercase();
+    (t.contains('第') && t.contains('季')) || t.contains("season") || t.ends_with("s2")
+}
+
+fn norm_key_strip(title: &str) -> String {
+    magic_media::covers::norm_key(&strip_season_suffix(title))
+}
+
+fn strip_season_suffix(title: &str) -> String {
+    let t = title.trim();
+    for marker in ["第", "Season", "season"] {
+        if let Some(pos) = t.find(marker) {
+            if pos > 0 { return t[..pos].trim().to_string(); }
+        }
+    }
+    t.to_string()
+}
+
 pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
     let opt = args.get(0).cloned().unwrap_or_else(|| json!({}));
     let keyword = str_or(opt.get("keyword"), "").to_lowercase();
@@ -235,6 +345,8 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
         let playing_count = int_or(group.get("playing_count"), 0);
         let all_done = group.get("all_done").and_then(|v| v.as_bool()).unwrap_or(false);
         let listed = listed_in_watched_list(group, &cover_titles, &matches);
+        let mut card_candidates = vec![label.clone(), display_title.clone()];
+        card_candidates.extend(cover_titles.iter().cloned());
 
         // 季卡
         for node in &child_nodes {
@@ -251,8 +363,12 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
                     int_or(f.get("completed"), 0) == 1 && f.get("deleted_at").and_then(|v| v.as_str()).unwrap_or("").is_empty()
                 }).count() as i64)
                 .unwrap_or(0);
+            // 季卡自己的标题带季标记，必须排在候选最前，才能命中单独设过的季封面
+            let season_title = format!("{label} · {s_label}");
+            let mut season_candidates = vec![season_title.clone(), label.clone()];
+            season_candidates.extend(cover_titles.iter().cloned());
             season_cards.push(json!({
-                "title": format!("{label} · {s_label}"),
+                "title": season_title,
                 "work_title": label,
                 "search_keyword": keyword_for_card,
                 "file_count": s_files,
@@ -269,6 +385,7 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
                 "watch_state": watch_state(s_done, s_watched, s_playing, listed),
                 "watched_listed": listed,
                 "removable_count": s_removable,
+                "_cover_titles": season_candidates,
             }));
         }
 
@@ -288,6 +405,7 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
             "watch_state": watch_state(all_done, watched_count, playing_count, listed),
             "watched_listed": listed,
             "removable_count": int_or(group.get("removable_count"), 0),
+            "_cover_titles": card_candidates,
         }));
     }
 
@@ -299,12 +417,44 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
         cards.retain(|c| str_or(c.get("title"), "").to_lowercase().contains(&keyword));
         season_cards.retain(|c| str_or(c.get("title"), "").to_lowercase().contains(&keyword));
     }
-    let _ = match_state; // with_cover/no_cover 过滤依赖封面解析，Step 4 补
     let total = cards.len();
     let season_total = season_cards.len();
     cards.truncate(max_cards);
     season_cards.truncate(max_cards);
     let shown = cards.len();
+
+    // 一次解析全部卡片的封面：索引与「文件存在」检查都只做一次。
+    let mut pairs: Vec<(String, Vec<String>)> = Vec::new();
+    for card in cards.iter().chain(season_cards.iter()) {
+        let title = str_or(card.get("title"), "");
+        if title.is_empty() { continue; }
+        let mut candidates = vec![title.clone()];
+        if let Some(w) = card.get("work_title").and_then(|v| v.as_str()) {
+            if !w.is_empty() { candidates.push(w.to_string()); }
+        }
+        if let Some(k) = card.get("search_keyword").and_then(|v| v.as_str()) {
+            if !k.is_empty() { candidates.push(k.to_string()); }
+        }
+        if let Some(arr) = card.get("_cover_titles").and_then(|v| v.as_array()) {
+            candidates.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
+        }
+        pairs.push((title, candidates));
+    }
+    let resolved = resolve_covers(ctx, &pairs);
+    let covers_value: serde_json::Map<String, Value> = resolved.into_iter()
+        .map(|(k, v)| (k, Value::String(v))).collect();
+
+    // with_cover / no_cover 过滤必须在封面解析之后做（对齐 Python）
+    if match_state == "with_cover" || match_state == "no_cover" {
+        let wanted = match_state == "with_cover";
+        cards.retain(|c| covers_value.contains_key(&str_or(c.get("title"), "")) == wanted);
+        season_cards.retain(|c| covers_value.contains_key(&str_or(c.get("title"), "")) == wanted);
+    }
+    // 内部候选字段不对外暴露
+    for card in cards.iter_mut().chain(season_cards.iter_mut()) {
+        if let Some(obj) = card.as_object_mut() { obj.remove("_cover_titles"); }
+    }
+    let cached = covers_value.len();
 
     json!({
         "ok": true,
@@ -313,12 +463,12 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
         "shown": shown,
         "season_cards": season_cards,
         "season_total": season_total,
-        "covers": {},
+        "covers": Value::Object(covers_value),
         "cover_status": {
             "running": false, "total": 0, "done": 0, "ok": 0, "failed": 0,
             "current": "", "last_query": "", "last_hit": "", "recent_failures": [],
             "source_hits": {}, "started_at": "", "finished_at": "", "error": "",
-            "cancel": false, "cached": 0,
+            "cancel": false, "cached": cached,
         },
     })
 }
@@ -326,8 +476,18 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
 pub fn dispatch(ctx: &PosterCtx, name: &str, args: &[Value]) -> Option<(bool, Value)> {
     match name {
         "get_poster_wall" => {
+            // 按「视图选项 + 数据指纹」缓存 20 秒：守护每 3 秒写播放进度不会击穿缓存，
+            // 而导入 / 改名 / 增删文件 / 看过的列表变化会立刻换指纹失效。
+            let opt = args.first().cloned().unwrap_or(Value::Null);
+            let opt_json = serde_json::to_string(&opt).unwrap_or_default();
+            let fp = super::wall_cache::fingerprint(&ctx.db_path);
+            let key = format!("wall|{}|{}", opt_json, fp);
+            if let Some(cached) = super::wall_cache::get("wall", &fp, &key) {
+                return Some((true, cached));
+            }
             let v = get_poster_wall(ctx, args);
             let ok = v["ok"].as_bool().unwrap_or(true);
+            super::wall_cache::put(&key, &fp, "wall", &v);
             Some((ok, v))
         }
         _ => None,

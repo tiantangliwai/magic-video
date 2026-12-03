@@ -60,7 +60,11 @@ pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Pa
             return Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
         }
     }
-    let img = image::open(&resolved).map_err(|e| format!("无法读取封面：{e}"))?;
+    // 封面缓存文件名统一是 .jpg，但内容可能是 PNG / WebP（抓取来源各异）。
+    // image::open 按扩展名选解码器会把 PNG 误判成 JPEG（"Illegal start bytes:8950"），
+    // 必须读字节按魔数识别，否则这类封面永远生成不出缩略图 → 界面全是占位图。
+    let bytes = std::fs::read(&resolved).map_err(|e| format!("无法读取封面：{e}"))?;
+    let img = image::load_from_memory(&bytes).map_err(|e| format!("无法读取封面：{e}"))?;
     let thumb = img.thumbnail(THUMB_MAX_EDGE, THUMB_MAX_EDGE);
     std::fs::create_dir_all(&thumb_dir).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
@@ -114,23 +118,118 @@ pub fn mark_cleared(db_path: &str, key: &str, cleared: bool) {
     let _ = magic_db::set_setting(db_path, "cover_cleared", &serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()));
 }
 
-/// cover_data_uris(titles) → {name: data_uri}（对齐 api.cover_data_uris）。
+/// cover_data_uris(titles) → {title: data_uri}（对齐 api.py::cover_data_uris）。
+///
+/// 前端 coverUris() 用「调用方传入的作品名」作 key 回查（卡片 data-title / 剧集墙
+/// work_key / 看过的列表 key 都是原始标题），因此这里必须以 title 为键。
+/// 曾错用文件名（缓存文件名 hash.jpg）作键，导致封面全部生成成功却永远显示占位图。
+/// 同一张封面被多个标题命中时，data URI 仍只生成一次（按文件名去重缓存）。
 pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir: &Path, data_dir: &Path) -> Value {
     let mut out = Map::new();
     let cleared = cleared_set(db_path);
     let mut cache: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+
+    // 对齐 Python covers.all_cover_entries()：subjects 里已落库的封面（按中文名 /
+    // 原名哈希）必须是候选来源。卡片标题往往是"中文名 + 发布组串"的分组 label，
+    // 单纯 local_cover(title) 按标题哈希永远找不到，这正是封面全变占位图的原因。
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for row in magic_db::rows(db_path,
+        "SELECT COALESCE(NULLIF(TRIM(title_cn),''), NULLIF(TRIM(title_orig),'')) AS title, \
+         cover_local FROM subjects WHERE COALESCE(cover_local,'')<>'' \
+         ORDER BY (source='manual') DESC, id DESC", &[]).unwrap_or_default() {
+        let title = row.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = row.get("cover_local").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !title.is_empty() && !name.is_empty() { entries.push((title, name)); }
+    }
+    let index_path = assets_dir.join("index.json");
+    if let Ok(text) = std::fs::read_to_string(&index_path) {
+        if let Ok(doc) = serde_json::from_str::<Value>(&text) {
+            if let Some(list) = doc.get("covers").and_then(|v| v.as_array()) {
+                for item in list {
+                    let name = item.get("file").and_then(|v| v.as_str()).unwrap_or("");
+                    if name.is_empty() { continue; }
+                    let mut names: Vec<String> = item.get("title")
+                        .and_then(|v| v.as_str()).map(|s| vec![s.to_string()]).unwrap_or_default();
+                    if let Some(aliases) = item.get("aliases").and_then(|v| v.as_array()) {
+                        names.extend(aliases.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                    }
+                    for title in names.into_iter().filter(|s| !s.is_empty()) {
+                        entries.push((title, name.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    let idx = covers::cover_index(&entries);
+    let file_ok = |name: &str| cover_dir.join(name).is_file() || assets_dir.join(name).is_file();
+    let pairs: Vec<(String, Vec<String>)> = titles.iter()
+        .map(|t| (t.clone(), vec![t.clone()])).collect();
+    let mut resolved = covers::resolve_cover_exact(&pairs, &entries, Some(&idx), &file_ok);
+
+    // 模糊兜底（对齐 Python resolve_cover_many）：卡片标题常是"中文名 + 发布组串"，
+    // 精确索引无法命中 subjects 的纯中文名；带季记录不参与，避免张冠李戴。
+    let fuzzy: Vec<(String, String, String, bool)> = entries.iter()
+        .filter(|(_, name)| file_ok(name))
+        .map(|(title, name)| {
+            let norm = covers::norm_key(title);
+            let base = covers::norm_key(&strip_season(title));
+            let short = norm.chars().count() <= 2;
+            (norm, base, name.clone(), short)
+        })
+        .filter(|(norm, _, _, _)| !norm.is_empty())
+        .collect();
     for title in titles {
-        let name = local_cover(title, cover_dir, assets_dir);
+        if resolved.contains_key(title) { continue; }
+        let a = covers::norm_key(title);
+        if a.is_empty() { continue; }
+        let a_base = covers::norm_key(&strip_season(title));
+        let a_short = a.chars().count() <= 2;
+        for (norm, base, name, norm_short) in &fuzzy {
+            let equal = a == *norm || (!a_base.is_empty() && a_base == *base);
+            let contained = !a_short && !*norm_short
+                && (a.contains(norm.as_str()) || norm.contains(a.as_str()));
+            if equal || contained { resolved.insert(title.clone(), name.clone()); break; }
+        }
+    }
+
+    for title in titles {
+        let key = title.trim();
+        if key.is_empty() { continue; }
+        // 先按标题哈希（本机已缓存的图），再退到 subjects/资产索引解析出的文件名
+        let name = {
+            let direct = local_cover(title, cover_dir, assets_dir);
+            if !direct.is_empty() { direct }
+            else { resolved.get(title).cloned().unwrap_or_default() }
+        };
         if name.is_empty() { continue; }
         // 墓碑：manual_marker 命中则跳过（清除后不被公共资产复活）
         let marker = covers::manual_marker(title);
         if cleared.contains(&marker) { continue; }
+        // 缩略图只接受 cover_dir 内文件；资产图先单向物化过去，绝不回写安装目录
+        if !cover_dir.join(&name).is_file() && assets_dir.join(&name).is_file() {
+            let _ = std::fs::create_dir_all(cover_dir);
+            let part = cover_dir.join(format!("{name}.part"));
+            if std::fs::copy(assets_dir.join(&name), &part).is_ok() {
+                let _ = std::fs::rename(&part, cover_dir.join(&name));
+            }
+        }
         let uri = cache.entry(name.clone()).or_insert_with(|| {
             thumb_data_uri(&name, &cover_dir.join(&name), cover_dir, data_dir).ok()
         });
-        if let Some(u) = uri { out.insert(name.clone(), Value::String(u.clone())); }
+        if let Some(u) = uri { out.insert(title.clone(), Value::String(u.clone())); }
     }
     Value::Object(out)
+}
+
+/// 去掉季标记后缀，用于模糊匹配时对齐「作品名」与「作品名 第2季」。
+fn strip_season(title: &str) -> String {
+    let t = title.trim();
+    for marker in ["第", "Season", "season"] {
+        if let Some(pos) = t.find(marker) {
+            if pos > 0 { return t[..pos].trim().to_string(); }
+        }
+    }
+    t.to_string()
 }
 
 /// 解析 data URI 为 (mime, bytes)。
