@@ -17,6 +17,8 @@ pub struct Api {
     theme_sink: Option<ThemeSink>,
     /// 自动同步节流时钟必须跨请求复用；每次 dispatch 都 new 一个会让 8 秒节流形同虚设。
     sync_ctx: super::sync_api::SyncCtx,
+    /// 进程内本地 HTTP 回环地址；非空时封面返回同源短 URL，不让 base64 过 IPC。
+    thumb_http_base: String,
 }
 
 impl Api {
@@ -48,6 +50,7 @@ impl Api {
             data_dir,
             theme_sink: None,
             sync_ctx,
+            thumb_http_base: String::new(),
         };
         // 缩略图生成是纯 I/O + 图片解码，放进后台线程：主界面立刻可用，
         // 首次点剧集墙 / 媒体库时 URI 缓存通常已填好；测试里跳过，避免临时库提前回收。
@@ -57,11 +60,14 @@ impl Api {
             let resource_dir = api.resource_dir.clone();
             std::thread::spawn(move || {
                 let db = data_dir.join("library.db").to_string_lossy().to_string();
+                // 这里只预热磁盘缩略图；base_url 留空走 data URI 回退，但结果在后台线程，
+                // 不会占用 WebView UI。GUI dispatch 会用 with_thumb_http_base 注入短 URL。
                 let _ = super::cover_api::data_uris(
                     &cover_titles, &db,
                     &data_dir.join("covers"),
                     &resource_dir.join("assets").join("covers"),
                     &data_dir,
+                    "",
                 );
             });
         }
@@ -72,6 +78,11 @@ impl Api {
 
     pub fn with_theme_sink(mut self, sink: ThemeSink) -> Self {
         self.theme_sink = Some(sink);
+        self
+    }
+
+    pub fn with_thumb_http_base(mut self, base_url: String) -> Self {
+        self.thumb_http_base = base_url;
         self
     }
 
@@ -395,8 +406,13 @@ impl Api {
             .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
             .unwrap_or_default();
         let db = self.db_path().to_string_lossy().to_string();
-        let uris = super::cover_api::data_uris(&titles, &db, &self.cover_dir(), &self.assets_cover_dir(), &self.thumbs_dir());
-        // 对齐 app/api.py::cover_data_uris：直接返回 {title: data_uri} 字典。
+        // 第五个参数是 data_dir，缩略图函数内部会自己 join("thumbs")。
+        // 曾误传 thumbs_dir()，导致缩略图落到 <data>/thumbs/thumbs/，
+        // 磁盘缓存永远读不到，回退到重解原图（表现为整墙转圈/破图）。
+        let uris = super::cover_api::data_uris(
+            &titles, &db, &self.cover_dir(), &self.assets_cover_dir(), &self.data_dir, &self.thumb_http_base,
+        );
+        // 对齐 app/api.py::cover_data_uris：直接返回 {title: URL} 字典。
         // 前端 coverUris() 用 Object.entries(got) 解包，多包一层 {ok,uris} 会让
         // 每张卡片都查不到封面 → 全部显示占位图（迁移时的静默回归）。
         (true, uris)

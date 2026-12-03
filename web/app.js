@@ -243,6 +243,20 @@ async function coverUris(titles, onBatch) {
   return coverUriMap(list);
 }
 
+// 冷启动空闲预热：后端已把缩略图落到磁盘，但前端 coverUriCache 是进程内态，
+// 首次点媒体库才取 171 张 data URI 会等 5s+（用户实测空白卡片）。首页就绪后
+// 用同一个 coverUris helper 分批补齐，用户再点媒体库/剧集墙直接命中缓存。
+let coverWarmStarted = false;
+async function warmCoverCache() {
+  if (coverWarmStarted) return;
+  coverWarmStarted = true;
+  try {
+    const data = await call('get_poster_wall', { keyword: '', source: 'all', match_state: '' });
+    const titles = Object.keys((data && data.covers) || {});
+    if (titles.length) await coverUris(titles);
+  } catch (e) { /* 预热失败不影响任何页面：各页面仍会按需补图 */ }
+}
+
 // 精确失效一张封面缓存；不传 title 时全部清空（兼容旧调用）。
 // 设定 / 清除单张封面后只删这一张，其它封面的 data URI 全部保留，避免整墙重传。
 function invalidateCoverCache(title) {
@@ -4119,6 +4133,8 @@ async function init() {
   if (daemonAutoStart) daemonBootUntil = Date.now() + 12000;
   try { await refreshEmbedState(); } catch (e) { /* 内嵌播放状态降级不影响界面 */ }
   try { await refresh(); } catch (e) { /* 首页刷新失败不影响状态与轮询注册 */ }
+  // 首页可用后立即在后台预热封面缓存，避免第一次点媒体库要等 171 张 data URI。
+  setTimeout(() => { void warmCoverCache(); }, 0);
   await updateDaemonState();
   if (daemonAutoStart && daemonBootUntil) watchDaemonBoot();
   try { await updatePlayerChip(); } catch (e) { /* 播放器状态降级不影响界面 */ }

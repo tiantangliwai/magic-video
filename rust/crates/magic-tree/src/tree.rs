@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use crate::model::{py_or_empty, py_or_zero, py_truthy, Directory, Node, Row};
 use crate::text::{
     clean_cn_key, episode_of, folder_label, is_generic_folder, norm_title, path_parts, season_of,
+    strip_release_noise,
 };
 
 fn roots(dirs: &[Directory]) -> Vec<(String, Vec<String>, String)> {
@@ -294,15 +295,23 @@ pub fn series_tree(rows: &[Row], dirs: &[Directory], labels: &HashMap<String, St
         let cns: Vec<String> = group.titles.iter().filter(|t| !t.is_empty()).cloned().collect();
         let folders: Vec<String> = group.folders.iter().filter(|t| !t.is_empty()).cloned().collect();
         let guesses: Vec<String> = group.guesses.iter().filter(|g| !g.is_empty()).cloned().collect();
+        // title_guess 常带发布组串（DTS-CHD / HD1080P CHS BT世界网）。分组 key 仍用原串
+        // 保证匹配稳定，但展示 label 必须清洗，否则卡片标题会露出这些噪声。
+        let clean_label = |raw: &str| {
+            let cleaned = strip_release_noise(Some(raw));
+            if cleaned.trim().is_empty() { raw.trim().to_string() } else { cleaned }
+        };
         let label = if !cns.is_empty() { most_common(&cns) }
-            else if !folders.is_empty() { most_common(&folders) }
-            else { Some(most_common(&guesses).unwrap_or_else(|| key.split("::").last().unwrap_or("").to_string())) }
+            else if !folders.is_empty() { most_common(&folders).map(|s| clean_label(&s)) }
+            else { Some(clean_label(&most_common(&guesses).unwrap_or_else(|| key.split("::").last().unwrap_or("").to_string()))) }
             .unwrap_or_else(|| key.clone());
         let label_chars: String = label.chars().take(60).collect();
         group.label = labels.get(&group.id).filter(|v| !v.trim().is_empty())
             .map(|v| v.trim().to_string()).unwrap_or(label_chars);
-        let other: Vec<String> = guesses.iter().filter(|g| norm_title(Some(g)) != norm_title(Some(&group.label)))
-            .cloned().collect();
+        let other: Vec<String> = guesses.iter()
+            .map(|g| clean_label(g))
+            .filter(|g| norm_title(Some(g)) != norm_title(Some(&group.label)))
+            .collect();
         group.hint = other.first().map(|s| s.chars().take(40).collect()).unwrap_or_default();
         group.children.sort_by(|a, b| {
             let ka = if a.node_season == 0 { (1, 0) } else { (0, a.node_season) };

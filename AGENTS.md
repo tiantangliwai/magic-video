@@ -363,7 +363,7 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
   - **不做内嵌浏览器**：pywebview + WebView2 加载第三方站点要处理登录 / 广告 / 脚本冲突，代价远大于收益。只抓搜索结果这一层渲染成本地卡片，点开走系统默认浏览器（`webbrowser.open`，**禁止拼 shell 命令**）。
   - 解析器与封面抓取共用同一套硬约束（AGE 只认 `data-original`、Seeduck 用 `<h2>`），改任何一边都要连带跑 `tests/test_covers.py`。
 - 追剧置顶 / 按钮对齐：`tests/test_watchlist_top.py` 必须覆盖同栏置顶、已置顶不移动、跨栏隔离、连续置顶、未知 id、`downloaded` 不变，以及 `.wl-ops .btn-icon` 等宽 + 整组右对齐 + 窄窗口换行的 CSS 契约。
-- 播放条常驻 / 媒体库性能：控制条必须同时存在于顶栏（`#playerBar`，独立窗口也能用）与内嵌舞台；`get_player_status().file_id` 要能回填 `currentPlaying`；封面必须走「后端 `__thumb` 本地协议 URL（`?v=` mtime 指纹）+ 前端 `coverUriCache`」两层，**禁止在每个视图里各写一次 `call('cover_data_uris')`**，也禁止回到 base64 data URI 或直接让 WebView 解码原图。
+- 播放条常驻 / 媒体库性能：控制条必须同时存在于顶栏（`#playerBar`，独立窗口也能用）与内嵌舞台；`get_player_status().file_id` 要能回填 `currentPlaying`；封面必须走「进程内本地 HTTP 回环短 URL（`mtime_ns+size` 指纹）+ 前端 `coverUriCache`」两层，**禁止在每个视图里各写一次 `call('cover_data_uris')`**，也禁止把原图 base64 过 IPC、把缩略图 data URI 塞进 UI 线程、或直接让 WebView 解码原图。本机 wry/WebView2 不发起 `mv://` 子资源请求，页面与图片都由 127.0.0.1 同源服务提供。
   - **结果缓存必须按「数据指纹」失效，禁止用文件 mtime**：守护进程每 3 秒写播放进度，`library.db` / `-wal` 的 mtime 一直在变，用 mtime 会永远命中不了（表现为「加了缓存还是慢」）。指纹 = `(库路径, db.write_count(), 行数, MAX(id), SUM(LENGTH(filename)), SUM(LENGTH(title_cn)), 软删行数)`，播放进度故意不纳入。
   - 三处固定热点不许复发：`library_tree._is_tech_token` **不得每次 `re.escape()` 现拼正则**（会冲掉 re 的 512 条缓存，2020 文件 × 40 词 ≈ 8 万次编译）；批量取封面**必须走 `covers.resolve_cover_many()`**（禁止逐张 `resolve_cover` 重建归一化索引 + 逐个 `stat()`）；`db.get_conn()` 的 `PRAGMA journal_mode=WAL` **按库路径只设一次**。
   - 进程缓存键**必须带库路径**：测试反复切临时库，只靠写计数会把上一个库的数据带过来；`tests/base.py::reset_module_state()` 要清 `api._MEDIA_CACHE` / `websearch.clear_cache()` / `blacklist.invalidate()`。
@@ -422,7 +422,7 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 - ❌ 用一个长事务同时包住网络请求和数据库写。
 - ❌ 让视频黑名单删除 / 修改任何数据：它只能是展示层过滤，不得 `DELETE FROM watched_list` / `media_files`，不得把 `path` 纳入判定（目录名会连带隐藏整棵子树），不得在开关关闭后仍过滤。
 - ❌ 把播放控制条只放在内嵌舞台里（独立窗口播放时用户完全看不到倍速和上下集）；顶栏必须有常驻控制条。
-- ❌ 在每个视图各写一次 `call('cover_data_uris')` 绕过缓存；封面必须走统一 helper 与 `__thumb` 本地协议短 URL，不能回退成 base64 data URI 过 IPC，也不能让 WebView 直接加载原图。
+- ❌ 在每个视图各写一次 `call('cover_data_uris')` 绕过缓存；封面必须走统一 helper 与「磁盘缩略图 + 进程内本地 HTTP 回环短 URL」，不能把原图 base64 或缩略图 data URI 塞进 IPC，不能让 WebView 直接加载原图，也不能退回 `mv://` 自定义协议短 URL（本机 WebView2 不请求）。
 - ❌ 提交 `data/*.db`、日志、临时测试产物。
 - ❌ 未经用户明确要求推送 / 打 tag / 发版，或没有改 `tests/base.py` / schema，就跑 `python run_tests.py` 全量测试；**尤其禁止**在增量全绿后以「改动面大 / 兜底 / 收尾确认」为借口补一次全量（见 3.0.1 封闭白名单与文件顶部测试铁律）。
 - ❌ 未经用户明确要求就升版本 / 重出 ZIP、MSI / 打 tag / 自动同步 Obsidian（见 3.0）。

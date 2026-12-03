@@ -44,12 +44,13 @@ static SITE_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
 static CJK_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
     r"字幕|简体|繁体|内嵌|外挂|全集|完结|合集|特典|映像|剧集网|高清|第\s*[0-9一二三四五六七八九十]+\s*[季期话集]|\d+\s*集").unwrap());
 static NOISE_WORDS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
-    r"(?i)\b(?:1080[pi]|720[pi]|2160[pi]|4k|bdrip|bluray|web-?dl|web-?rip|hevc|x264|x265|h\.?264|h\.?265|aac|flac|10bit|8bit|mkv|mp4|hdr|opus|tv|bd|dvd|zero|zerotv|ita|eng|ac3|5\.1|yts\.?ag|www)\b|全\s*\d*\s*集|中文字幕|简体|繁体|内嵌|外挂|字幕|特典|映像|合集|完结|第\s*[0-9一二三四五六七八九十]{1,3}\s*[季期]").unwrap());
+    r"(?i)\b(?:hd-?1080[pi]|hd-?720[pi]|1080[pi]|720[pi]|2160[pi]|4k|bdrip|bluray|web-?dl|web-?rip|hevc|x264|x265|h\.?264|h\.?265|aac|flac|dts|chs|cht|jpn|chd|10bit|8bit|mkv|mp4|hdr|opus|tv|bd|dvd|zero|zerotv|ita|eng|ac3|5\.1|yts\.?ag|www)\b|bt世界网|全\s*\d*\s*集|中文字幕|简体|繁体|内嵌|外挂|字幕|特典|映像|合集|完结|第\s*[0-9一二三四五六七八九十]{1,3}\s*[季期]").unwrap());
 
 const TECH_WORDS: &[&str] = &[
     "1080","720","2160","4k","bdrip","bluray","web-dl","web-rip","webrip","hevc","x264","x265",
-    "h264","h265","aac","flac","10bit","8bit","opus","mkv","mp4","hdr","yts","zerotv","zero",
-    "bphdtv","pthdtv","bthdtv","17bt","www","com","cn","net","bt",
+    "h264","h265","aac","flac","dts","chs","cht","jpn","chd","hd1080p","hd720p","10bit","8bit",
+    "opus","mkv","mp4","hdr","yts","zerotv","zero",
+    "bphdtv","pthdtv","bthdtv","bt世界网","17bt","www","com","cn","net","bt",
     "全集","集完结","中文字幕","字幕","简体","繁体","外挂","内嵌","国配","特典","映像","合集",
     "完结","简","繁","tv","bd","dvd","sp","pv","ova",
 ];
@@ -266,5 +267,23 @@ pub fn fullmatch(re: &Regex, s: &str) -> bool {
     match re.captures(s).ok().flatten() {
         Some(m) => m.get(0).unwrap().start() == 0 && m.get(0).unwrap().end() == s.len(),
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_release_group_noise_from_display_label() {
+        assert_eq!(strip_release_noise(Some("April Snow DTS -CHD")), "April Snow");
+        assert_eq!(
+            strip_release_noise(Some("B级文件 HD1080P CHS BT世界网")),
+            "B级文件"
+        );
+        // 技术词独立成 token 时也要能判掉，避免短词误伤正文。
+        assert!(is_tech_token(Some("CHS")));
+        assert!(is_tech_token(Some("HD1080P")));
+        assert!(!is_tech_token(Some("B级文件")));
     }
 }

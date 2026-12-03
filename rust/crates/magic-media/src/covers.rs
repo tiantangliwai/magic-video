@@ -7,10 +7,12 @@ use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-/// re.sub(r"\s+", "", title).strip().lower()（Python str.strip 去首尾空白）。
+/// 标题归一化：去空白与标点后转小写。
+/// 只去空格会让 `AURA Maryuuinkouga Saigo no Tatakai` 与登记的
+/// `AURA ~Maryuuinkouga Saigo no Tatakai~` 匹配失败（封面明明存在却显示占位）。
 pub fn norm_key(title: &str) -> String {
-    let collapsed: String = title.chars().filter(|c| !c.is_whitespace()).collect();
-    collapsed.trim().to_lowercase()
+    let collapsed: String = title.chars().filter(|c| c.is_alphanumeric()).collect();
+    collapsed.to_lowercase()
 }
 
 static EP_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -237,5 +239,23 @@ mod tests {
         let out = resolve_cover_exact(&pairs, &entries, None, |name| name == "aaa.jpg" || name == "bbb.jpg");
         assert_eq!(out.get("k"), Some(&"aaa.jpg".to_string()));
         assert_eq!(out.get("s2"), Some(&"bbb.jpg".to_string()));
+    }
+
+    #[test]
+    fn norm_key_ignores_punctuation() {
+        assert_eq!(
+            norm_key("AURA Maryuuinkouga Saigo no Tatakai"),
+            norm_key("AURA ~Maryuuinkouga Saigo no Tatakai~")
+        );
+        let entries = vec![(
+            "AURA ~Maryuuinkouga Saigo no Tatakai~".to_string(),
+            "aura.jpg".to_string(),
+        )];
+        let pairs = vec![(
+            "card".to_string(),
+            vec!["AURA Maryuuinkouga Saigo no Tatakai".to_string()],
+        )];
+        let out = resolve_cover_exact(&pairs, &entries, None, |name| name == "aura.jpg");
+        assert_eq!(out.get("card"), Some(&"aura.jpg".to_string()));
     }
 }

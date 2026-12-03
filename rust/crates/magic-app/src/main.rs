@@ -8,6 +8,7 @@ mod cover_api;
 mod everything_api;
 mod import_api;
 mod io_api;
+mod local_http;
 mod misc_api;
 mod poster_api;
 mod sync_api;
@@ -114,6 +115,10 @@ fn main() -> wry::Result<()> {
     let is_dark = magic_native::theme::is_dark(Some(&theme));
     DARK_THEME.store(is_dark, Ordering::Relaxed);
     let web_dir = Arc::new(layout.web_dir());
+    // 进程内回环 HTTP：页面与缩略图同源加载。自定义 mv:// 协议在本机 WebView2
+    // 不发起图片子资源请求，data URI 又会占住 UI 线程，只有本地 HTTP 两者都避开。
+    let server = local_http::LocalServer::start((*web_dir).clone(), layout.data_dir.clone())
+        .expect("启动本地 HTTP 服务失败");
     let cover_dir = Arc::new(layout.data_dir.join("covers"));
     let thumb_dir = Arc::new(layout.data_dir.join("thumbs"));
     let asset_cover_dir = Arc::new(layout.resource_dir.join("assets").join("covers"));
@@ -144,7 +149,8 @@ fn main() -> wry::Result<()> {
     let api = Arc::new(Api::new(layout.resource_dir.clone(), layout.data_dir.clone())
         .with_theme_sink(Arc::new(move |dark| {
             let _ = theme_proxy.send_event(UserEvent::ApplyTheme(dark));
-        })));
+        }))
+        .with_thumb_http_base(server.base_url.clone()));
     let init_script = bridge::init_script().to_string();
     let wdir = Arc::clone(&web_dir);
     let cdir = Arc::clone(&cover_dir);
@@ -162,7 +168,7 @@ fn main() -> wry::Result<()> {
                 serve_web(&wdir, request)
             }
         })
-        .with_url(format!("mv://localhost/index.html?theme={}", theme))
+        .with_url(format!("{}/index.html?theme={}", server.base_url, theme))
         .with_ipc_handler({
             let api = Arc::clone(&api);
             let proxy: EventLoopProxy<UserEvent> = proxy.clone();
@@ -191,7 +197,15 @@ fn main() -> wry::Result<()> {
     if debug {
         webview.open_devtools();
     }
-
+    // 无鼠标诊断：--view=library / --view=posters，启动后直接切到指定页面。
+    // 只用于自查，不影响正常使用；不移动光标、不改系统焦点。
+    if let Some(view) = args.iter().find_map(|a| a.strip_prefix("--view=")) {
+        let view_json = serde_json::json!(view).to_string();
+        let script = format!(
+            "setTimeout(function(){{ if (window.pywebview && window.pywebview.api) switchView({view_json}); }}, 1200);"
+        );
+        let _ = webview.evaluate_script(&script);
+    }
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -282,9 +296,10 @@ fn serve_cover(cover_dir: &Path, assets_dir: &Path, request: Request<Vec<u8>>) -
             404,
         ),
     };
+    let cache = if status == 200 { "public, max-age=31536000, immutable" } else { "no-store" };
     Response::builder()
         .header(wry::http::header::CONTENT_TYPE, mime)
-        .header(wry::http::header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(wry::http::header::CACHE_CONTROL, cache)
         .status(status)
         .body(Cow::Owned(body))
         .unwrap()
@@ -308,9 +323,15 @@ fn serve_thumb(thumb_dir: &Path, request: Request<Vec<u8>>) -> Response<Cow<'sta
             404,
         ),
     };
+    // 404 绝不能 immutable：之前路径写错时浏览器把 404 永久缓存，路径修好后仍显示破图。
+    let cache = if status == 200 {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
     Response::builder()
         .header(wry::http::header::CONTENT_TYPE, mime)
-        .header(wry::http::header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(wry::http::header::CACHE_CONTROL, cache)
         .status(status)
         .body(Cow::Owned(body))
         .unwrap()

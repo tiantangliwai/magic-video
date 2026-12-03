@@ -54,6 +54,15 @@ class UiOpenPerfContractTests(unittest.TestCase):
         self.assertIn("if (!cached) await dataPromise", fn)
         self.assertIn("patchCardCovers", fn)
 
+    def test_cover_cache_is_warmed_after_first_paint(self):
+        js = read("web/app.js")
+        self.assertIn("async function warmCoverCache()", js)
+        init = function_block(js, "async function init()")
+        self.assertLess(init.index("await refresh()"), init.index("void warmCoverCache()"))
+        warm = function_block(js, "async function warmCoverCache()")
+        self.assertIn("call('get_poster_wall'", warm)
+        self.assertIn("await coverUris(titles)", warm)
+
     def test_ipc_dispatch_does_not_block_webview_thread(self):
         main = read("rust/crates/magic-app/src/main.rs")
         handler = main[main.index(".with_ipc_handler"):main.index("if debug {")]
@@ -64,28 +73,37 @@ class UiOpenPerfContractTests(unittest.TestCase):
         self.assertIn("dispatch(&self.sync_ctx", api)
         self.assertNotIn("SyncCtx::new(&self.data_dir)", api)
 
-    def test_cover_uses_thumbnail_protocol_not_original_bytes(self):
-        main = read("rust/crates/magic-app/src/main.rs")
-        self.assertIn('"/__thumb/"', main)
-        self.assertIn("fn serve_thumb(", main)
+    def test_cover_uses_thumbnail_cache_not_original_bytes(self):
         cover = read("rust/crates/magic-app/src/cover_api.rs")
         fn = cover[cover.index("pub fn data_uris("):cover.index("/// 去掉季标记后缀")]
-        self.assertIn("thumb_url(&name", fn)
+        # 展示链路走进程内 HTTP 回环短 URL；旧 mv:// 协议与 data URI 都不再是首选。
+        self.assertIn("thumb_http_url(&name", fn)
+        self.assertNotIn("thumb_url(&name", fn)
         self.assertIn("THUMB_MAX_EDGE", cover)
         self.assertIn("JpegEncoder::new_with_quality(&mut buf, 80)", cover)
+        # thumb_http_url 内部 join("thumbs")，这里必须传 data_dir；传 thumbs_dir 会落进双层目录，
+        # 磁盘缩略图永远读不到 → 媒体库整墙破图（2026-12-03 实测回归）。
+        api = read("rust/crates/magic-app/src/api.rs")
+        self.assertIn("&self.thumb_http_base", api)
+        self.assertNotIn("&self.assets_cover_dir(), &self.thumbs_dir())", api)
 
-    def test_cover_uses_local_protocol_not_base64(self):
+    def test_cover_display_uses_loopback_http_thumb_url(self):
         main = read("rust/crates/magic-app/src/main.rs")
-        self.assertIn('"/__cover/"', main)
-        self.assertIn("fn serve_cover(", main)
-        self.assertIn("CACHE_CONTROL", main)
+        self.assertIn("mod local_http;", main)
+        self.assertIn("LocalServer::start", main)
+        self.assertIn('.with_url(format!("{}/index.html?theme={}"', main)
+        local = read("rust/crates/magic-app/src/local_http.rs")
+        self.assertIn('TcpListener::bind("127.0.0.1:0")', local)
+        self.assertIn('strip_prefix("__thumb/")', local)
+        self.assertIn('"no-store"', local)
         cover = read("rust/crates/magic-app/src/cover_api.rs")
-        fn = cover[cover.index("pub fn data_uris("):cover.index("/// 去掉季标记后缀")]
-        self.assertIn("cover_url(&name", fn)
-        self.assertNotIn("thumb_data_uri", fn)
-        self.assertNotIn("data:image/jpeg;base64", fn)
-        url_fn = cover[cover.index("fn cover_url("):cover.index("/// 缩略图 data URI")]
-        self.assertIn("mv://localhost/__cover/", url_fn)
+        fn = cover[cover.index("pub fn thumb_http_url("):cover.index("/// 兼容回退")]
+        self.assertIn("ensure_thumb_file(", fn)
+        self.assertIn('"{}/__thumb/{}?v={}"', fn)
+        data_uris = cover[cover.index("pub fn data_uris("):cover.index("/// 去掉季标记后缀")]
+        self.assertIn("thumb_http_url(&name", data_uris)
+        self.assertIn("base_url.trim().is_empty()", data_uris)
+        self.assertNotIn("cover_url(&name", data_uris)
 
 
 if __name__ == "__main__":

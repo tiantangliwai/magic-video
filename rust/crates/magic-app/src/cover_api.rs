@@ -1,4 +1,4 @@
-//! 封面本地闭环（任务 56）：本地协议缩略图 / data URI 兼容入口 / 人工封面落盘 / 清除墓碑。
+//! 封面本地闭环（任务 56）：磁盘缩略图 + data URI 展示 / 本地协议兼容 / 人工封面落盘 / 清除墓碑。
 //! 对应 app/covers.py 与 app/api.py 的 cover_data_uris / set_cover / clear_cover。
 //! 网络抓取不在此模块（后续切片）；这里只做本地文件 + DB + 图片处理。
 
@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 #[allow(dead_code)]
 const THUMB_MAX_EDGE: u32 = 400;
 
-/// 进程内 data URI 缓存：保留给 set_cover 的旧 data URI 入参路径；展示链路已改成本地协议。
+/// 进程内 data URI 缓存：展示链路改成缩略图 data URI；旧本地协议 URL 函数仅保留兼容。
 /// key 带封面文件的 mtime_ns+size，换图后自动失效。
 #[allow(dead_code)]
 static URI_CACHE: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
@@ -72,8 +72,9 @@ fn url_escape(value: &str) -> String {
     out
 }
 
-/// 本地协议短 URL：封面不再转 base64 过 IPC，直接由 WebView2 并行加载。
-/// 查询串带 mtime+size 指纹，换图后浏览器不会命中旧缓存。
+/// 兼容用的本地协议短 URL：当前 WebView2 不发起这类子资源请求，展示链路不再调用。
+/// 曾经设想让封面不再转 base64 过 IPC；实测本机 wry/WebView2 不加载该 URL，故保留但不用。
+#[allow(dead_code)]
 fn cover_url(name: &str, source: &Path) -> Option<String> {
     let clean = Path::new(name).file_name()?.to_str()?;
     if clean.is_empty() || clean == "." || clean == ".." {
@@ -82,9 +83,10 @@ fn cover_url(name: &str, source: &Path) -> Option<String> {
     Some(format!("mv://localhost/__cover/{}?v={}", url_escape(clean), sig(source)))
 }
 
-/// 展示用缩略图：400px JPEG q80 物化到 data_dir/thumbs，返回本地协议 URL。
+/// 兼容用的缩略图本地协议 URL：400px JPEG q80 物化到 data_dir/thumbs。
 /// 测试库原图中位数 419KB / p90 793KB，缩略图中位数 28KB / p90 37KB；
-/// WebView2 不再解码整张大图，这是媒体库封面墙剩余的主要耗时点。
+/// 当前展示链路改走 thumb_data_uri，本函数仅为旧协议兼容保留。
+#[allow(dead_code)]
 fn thumb_url(name: &str, source: &Path, data_dir: &Path) -> Option<String> {
     let clean = Path::new(name).file_name()?.to_str()?;
     if clean.is_empty() || clean == "." || clean == ".." {
@@ -122,10 +124,10 @@ fn thumb_url(name: &str, source: &Path, data_dir: &Path) -> Option<String> {
     Some(format!("mv://localhost/__thumb/{}?v={}", url_escape(&thumb_name), signature))
 }
 
-/// 缩略图 data URI：命中 mtime_ns+size 缓存则复用，否则 LANCZOS3 缩到 400px + JPEG q80。
-/// 展示链路不再调用（改走本地协议），保留供旧 data URI 入参/工具链使用。
-#[allow(dead_code)]
-pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Path) -> Result<String, String> {
+/// 生成并复用 400px JPEG q80 磁盘缩略图，返回 (原图绝对路径, mtime 指纹, 缩略图路径)。
+/// 展示链路优先用 thumb_http_url；data URI 只作为无本地 HTTP 时的兼容回退。
+fn ensure_thumb_file(name: &str, source: &Path, cover_dir: &Path, data_dir: &Path)
+    -> Result<(PathBuf, String, PathBuf), String> {
     // 防越界：只允许 cover_dir 内文件。
     let resolved = source.canonicalize().map_err(|_| "封面文件不可用".to_string())?;
     let root = cover_dir.canonicalize().map_err(|_| "封面目录不可用".to_string())?;
@@ -133,20 +135,11 @@ pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Pa
         return Err("封面路径越界".to_string());
     }
     let sig = sig(&resolved);
-    let cache_key = format!("{}|{}", resolved.to_string_lossy(), sig);
-    if let Ok(guard) = URI_CACHE.lock() {
-        if let Some(uri) = guard.as_ref().and_then(|m| m.get(&cache_key)) {
-            return Ok(uri.clone());
-        }
-    }
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let thumb_dir = data_dir.join("thumbs");
     let target = thumb_dir.join(format!("{}-{}.jpg", stem, sig));
-    if let Ok(bytes) = std::fs::read(&target) {
-        if !bytes.is_empty() {
-            let uri = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-            return Ok(cache_uri(cache_key, uri));
-        }
+    if std::fs::metadata(&target).map(|m| m.len() > 0).unwrap_or(false) {
+        return Ok((resolved, sig, target));
     }
     // 封面缓存文件名统一是 .jpg，但内容可能是 PNG / WebP（抓取来源各异）。
     // image::open 按扩展名选解码器会把 PNG 误判成 JPEG（"Illegal start bytes:8950"），
@@ -163,7 +156,36 @@ pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Pa
     let part = target.with_extension("jpg.part");
     std::fs::write(&part, &buf).map_err(|e| e.to_string())?;
     std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
-    Ok(cache_uri(cache_key, format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&buf))))
+    Ok((resolved, sig, target))
+}
+
+/// 展示链路首选：进程内本地 HTTP 回环服务的短 URL。
+/// WebView 原生并行加载图片，短 URL 过 IPC；不再把 MB 级 base64 塞进 JS 线程。
+pub fn thumb_http_url(
+    name: &str,
+    source: &Path,
+    cover_dir: &Path,
+    data_dir: &Path,
+    base_url: &str,
+) -> Result<String, String> {
+    let (_, sig, target) = ensure_thumb_file(name, source, cover_dir, data_dir)?;
+    let thumb_name = target.file_name().and_then(|s| s.to_str())
+        .ok_or_else(|| "缩略图文件名无效".to_string())?;
+    Ok(format!("{}/__thumb/{}?v={}", base_url.trim_end_matches('/'), url_escape(thumb_name), sig))
+}
+
+/// 兼容回退：无本地 HTTP 时用缩略图 data URI（只编码 400px JPEG，不编码原图）。
+pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Path) -> Result<String, String> {
+    let (resolved, sig, target) = ensure_thumb_file(name, source, cover_dir, data_dir)?;
+    let cache_key = format!("{}|{}", resolved.to_string_lossy(), sig);
+    if let Ok(guard) = URI_CACHE.lock() {
+        if let Some(uri) = guard.as_ref().and_then(|m| m.get(&cache_key)) {
+            return Ok(uri.clone());
+        }
+    }
+    let bytes = std::fs::read(&target).map_err(|e| format!("无法读取缩略图：{e}"))?;
+    let uri = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+    Ok(cache_uri(cache_key, uri))
 }
 
 /// 本机封面查找：season_key → cover_key → 原串，取第一个存在且 >512B 的 .name。
@@ -212,7 +234,7 @@ pub fn mark_cleared(db_path: &str, key: &str, cleared: bool) {
 /// work_key / 看过的列表 key 都是原始标题），因此这里必须以 title 为键。
 /// 曾错用文件名（缓存文件名 hash.jpg）作键，导致封面全部生成成功却永远显示占位图。
 /// 同一张封面被多个标题命中时，缩略图仍只生成一次（按文件名去重缓存）。
-pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir: &Path, data_dir: &Path) -> Value {
+pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir: &Path, data_dir: &Path, base_url: &str) -> Value {
     let mut out = Map::new();
     let cleared = cleared_set(db_path);
     let mut cache: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
@@ -303,7 +325,11 @@ pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir:
         }
         let uri = cache.entry(name.clone()).or_insert_with(|| {
             let source = cover_dir.join(&name);
-            thumb_url(&name, &source, data_dir).or_else(|| cover_url(&name, &source))
+            if base_url.trim().is_empty() {
+                thumb_data_uri(&name, &source, cover_dir, data_dir).ok()
+            } else {
+                thumb_http_url(&name, &source, cover_dir, data_dir, base_url).ok()
+            }
         });
         if let Some(u) = uri { out.insert(title.clone(), Value::String(u.clone())); }
     }

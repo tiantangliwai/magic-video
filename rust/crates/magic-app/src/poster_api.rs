@@ -438,9 +438,29 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
         if let Some(arr) = card.get("_cover_titles").and_then(|v| v.as_array()) {
             candidates.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
         }
+        // 展示名被清洗后（如 "AURA -Maryuiniko..." → "AURA"）可能不再命中封面索引；
+        // 把原候选也作为独立 key 解析，下面再把命中结果映射回展示名。
+        let mut seen = vec![title.clone()];
+        for candidate in candidates.iter().cloned() {
+            if candidate.is_empty() || seen.contains(&candidate) { continue; }
+            pairs.push((candidate.clone(), vec![candidate.clone()]));
+            seen.push(candidate);
+        }
         pairs.push((title, candidates));
     }
-    let resolved = resolve_covers(ctx, &pairs);
+    let mut resolved = resolve_covers(ctx, &pairs);
+    // 原候选命中后回填到清洗后的展示名，前端仍只需按 card.title 查封面。
+    for card in cards.iter().chain(season_cards.iter()) {
+        let title = str_or(card.get("title"), "");
+        if title.is_empty() || resolved.contains_key(&title) { continue; }
+        let found = card.get("_cover_titles").and_then(|v| v.as_array())
+            .and_then(|arr| arr.iter().filter_map(|v| v.as_str())
+                .find_map(|c| resolved.get(c).cloned()));
+        if let Some(file) = found { resolved.insert(title, file); }
+    }
+    let display_titles: Vec<String> = cards.iter().chain(season_cards.iter())
+        .map(|c| str_or(c.get("title"), "")).filter(|t| !t.is_empty()).collect();
+    resolved.retain(|k, _| display_titles.iter().any(|t| t == k));
     let covers_value: serde_json::Map<String, Value> = resolved.into_iter()
         .map(|(k, v)| (k, Value::String(v))).collect();
 
