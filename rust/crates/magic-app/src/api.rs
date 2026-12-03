@@ -15,6 +15,8 @@ pub struct Api {
     resource_dir: PathBuf,
     data_dir: PathBuf,
     theme_sink: Option<ThemeSink>,
+    /// 自动同步节流时钟必须跨请求复用；每次 dispatch 都 new 一个会让 8 秒节流形同虚设。
+    sync_ctx: super::sync_api::SyncCtx,
 }
 
 impl Api {
@@ -39,11 +41,13 @@ impl Api {
         })]).map(|(_, v)| v).unwrap_or(Value::Null);
         let cover_titles: Vec<String> = wall.get("covers").and_then(|v| v.as_object())
             .map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        let sync_ctx = super::sync_api::SyncCtx::new(&data_dir);
         let api = Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
             resource_dir,
             data_dir,
             theme_sink: None,
+            sync_ctx,
         };
         // 缩略图生成是纯 I/O + 图片解码，放进后台线程：主界面立刻可用，
         // 首次点剧集墙 / 媒体库时 URI 缓存通常已填好；测试里跳过，避免临时库提前回收。
@@ -113,9 +117,8 @@ impl Api {
         if let Some(result) = super::poster_api::dispatch(&pctx, name, args) {
             return result;
         }
-        // 看过的列表 ← 播放记录同步。
-        let yctx = super::sync_api::SyncCtx::new(&self.data_dir);
-        if let Some(result) = super::sync_api::dispatch(&yctx, name, args) {
+        // 看过的列表 ← 播放记录同步（复用同一个节流时钟，避免每次切页都全量扫进度）。
+        if let Some(result) = super::sync_api::dispatch(&self.sync_ctx, name, args) {
             return result;
         }
         match name {

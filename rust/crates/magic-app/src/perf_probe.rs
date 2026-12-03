@@ -109,6 +109,8 @@ fn page_apis_are_fast_on_test_db() {
 
     println!("\n-- 看过的 / 追剧列表 --");
     measure(&api, "get_watched_list", "get_watched_list", &[json!(0)]);
+    measure(&api, "sync_watched_auto (cold)", "sync_watched_auto", &[]);
+    measure(&api, "sync_watched_auto (throttled)", "sync_watched_auto", &[]);
     measure(&api, "watched_folders", "watched_folders", &[]);
     measure(&api, "get_watchlist", "get_watchlist", &[json!("")]);
 

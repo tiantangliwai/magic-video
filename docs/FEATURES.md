@@ -382,7 +382,7 @@ web/app.js::loadFileList()  (view_mode != 'flat')
 | 参考 SeedHub / AGE动漫 的作品墙 | 「剧集墙」按作品出卡片：封面、季数、集数、已看/在看、播放下一集；无封面显示占位图，不影响播放 |
 | 有对应动漫展示图 | `app/covers.py` 主源 AGE动漫搜索页（精确标题 → `data-original` 高清图）、备源 SeedHub 首页/分类页（title 属性配对）；下载到自己的 `<数据目录>/covers/`，`subjects.cover_local` 落库 |
 | 后台起一次性任务 | `start_cover_fetch()` 只在用户点击时起 daemon 线程，可 `cancel_cover_fetch()`；**没有 `Timer` / 定时任务 / 开机自跑**；重复点击不会起第二个线程 |
-| 不阻塞界面、不炸磁盘 | 短超时 + 单张 3 MB 上限 + Content-Type 校验 + 单部作品异常只记失败；`cover_data_uris()` 返回 `mv://localhost/__cover/` 本地短 URL，WebView2 并行加载（不依赖 `file://`，不走 base64 过 IPC） |
+| 不阻塞界面、不炸磁盘 | 短超时 + 单张 3 MB 上限 + Content-Type 校验 + 单部作品异常只记失败；`cover_data_uris()` 返回 `mv://localhost/__thumb/` 本地短 URL，WebView2 并行加载 400px 缩略图（不依赖 `file://`，不走 base64 过 IPC，也不解码原图） |
 | 抓到就能显示 | 封面按标题哈希落盘，所以 `cover_titles()` **第一优先级就是剧集墙卡片标题**（`poster_labels()` 复用 `library_tree.build_tree(rows,"series")`）；`season_key()` **保留季标记**（`… S2` / `… 第二季` / `… · 第 2 季` 统一归一为 `#s2`）+ 去尾集号，逐集分组共用一张、**不同季各存一张**；卡片标题与抓取标题仍不一致时 `resolve_cover()` 按「带季键 → 作品级键 → subjects 精确/去季/包含」回退，`get_poster_wall()` 再用分组内文件 `title_cn/title_guess` 兜底 |
 | 优先抓能抓到的 | 卡片标题之后依次是导入清单中文名、媒体库中文名、其余英文标题；技术标签 / 番号编号 /「（完）」残行 / 零宽字符先过滤 |
 | Everything 快搜 | `app/everything.py`：`es.exe` → Everything HTTP 服务 → **自动降级为媒体库检索**；能力探测与提示写进「设置」页 |
@@ -398,7 +398,7 @@ web/app.js::loadFileList()  (view_mode != 'flat')
   -> covers.status() 供前端轮询，结束即停轮询
 
 剧集墙渲染 -> Api.get_poster_wall() -> {cards, covers: cover_map()}
-           -> Api.cover_data_uris(titles) -> {title: mv://localhost/__cover/<file>?v=<mtime-size>}
+           -> Api.cover_data_uris(titles) -> {title: mv://localhost/__thumb/<thumb>?v=<mtime-size>}
 全盘快搜   -> Api.everything_search(kw) -> es.exe / HTTP / 媒体库 SQL
            -> 播放按钮 -> Api.play_embedded_path() 或 Api.play_external()
 ```

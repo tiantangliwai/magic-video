@@ -115,6 +115,7 @@ fn main() -> wry::Result<()> {
     DARK_THEME.store(is_dark, Ordering::Relaxed);
     let web_dir = Arc::new(layout.web_dir());
     let cover_dir = Arc::new(layout.data_dir.join("covers"));
+    let thumb_dir = Arc::new(layout.data_dir.join("thumbs"));
     let asset_cover_dir = Arc::new(layout.resource_dir.join("assets").join("covers"));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -147,12 +148,15 @@ fn main() -> wry::Result<()> {
     let init_script = bridge::init_script().to_string();
     let wdir = Arc::clone(&web_dir);
     let cdir = Arc::clone(&cover_dir);
+    let tdir = Arc::clone(&thumb_dir);
     let adir = Arc::clone(&asset_cover_dir);
 
     let mut builder = WebViewBuilder::new()
         .with_initialization_script(init_script)
         .with_custom_protocol("mv".into(), move |_id, request| {
-            if request.uri().path().starts_with("/__cover/") {
+            if request.uri().path().starts_with("/__thumb/") {
+                serve_thumb(&tdir, request)
+            } else if request.uri().path().starts_with("/__cover/") {
                 serve_cover(&cdir, &adir, request)
             } else {
                 serve_web(&wdir, request)
@@ -164,9 +168,16 @@ fn main() -> wry::Result<()> {
             let proxy: EventLoopProxy<UserEvent> = proxy.clone();
             move |request: Request<String>| {
                 if let Some(req) = bridge::parse_request(request.body()) {
-                    let (ok, value) = api.dispatch(&req.name, &req.args);
-                    let script = bridge::resolve_script(req.id, ok, &value);
-                    let _ = proxy.send_event(UserEvent::EvalScript(script));
+                    // 关键：DB / 扫描 / 图片处理都在工作线程跑，WebView2 的 UI 线程只负责
+                    // 发请求与收 resolve 脚本。之前同步 dispatch 会直接卡住渲染线程，
+                    // 表现为「数据很快但点击不丝滑、滚动和输入停顿」。
+                    let api = Arc::clone(&api);
+                    let proxy = proxy.clone();
+                    std::thread::spawn(move || {
+                        let (ok, value) = api.dispatch(&req.name, &req.args);
+                        let script = bridge::resolve_script(req.id, ok, &value);
+                        let _ = proxy.send_event(UserEvent::EvalScript(script));
+                    });
                 }
             }
         });
@@ -262,6 +273,32 @@ fn serve_cover(cover_dir: &Path, assets_dir: &Path, request: Request<Vec<u8>>) -
         safe_join(cover_dir, &name)
             .filter(|p| p.is_file())
             .or_else(|| safe_join(assets_dir, &name).filter(|p| p.is_file()))
+    };
+    let (mime, body, status) = match file.and_then(|p| std::fs::read(&p).ok()) {
+        Some(bytes) if !bytes.is_empty() => (cover_bytes_mime(&bytes).to_string(), bytes, 200),
+        _ => (
+            "text/plain; charset=utf-8".to_string(),
+            format!("404 Cover Not Found: {name}").into_bytes(),
+            404,
+        ),
+    };
+    Response::builder()
+        .header(wry::http::header::CONTENT_TYPE, mime)
+        .header(wry::http::header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .status(status)
+        .body(Cow::Owned(body))
+        .unwrap()
+}
+
+/// 展示用缩略图本地协议：只接受 `mv://localhost/__thumb/<文件名>`，从数据目录 thumbs 读取。
+/// 文件由 cover_api::thumb_url 按「原图 mtime_ns + size」预生成，换图后 URL 指纹变化。
+fn serve_thumb(thumb_dir: &Path, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let raw = request.uri().path().trim_start_matches('/').strip_prefix("__thumb/").unwrap_or("");
+    let name = url_unescape(raw).unwrap_or_default();
+    let file = if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        None
+    } else {
+        safe_join(thumb_dir, &name).filter(|p| p.is_file())
     };
     let (mime, body, status) = match file.and_then(|p| std::fs::read(&p).ok()) {
         Some(bytes) if !bytes.is_empty() => (cover_bytes_mime(&bytes).to_string(), bytes, 200),

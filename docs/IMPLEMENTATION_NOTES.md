@@ -78,7 +78,13 @@
 
 约束：指纹必须包含 `watchlist` 的下载状态 / 顺序 / 更新时间和 `directories` 路径，否则追剧列表改动后缓存不失效；但**不能**包含 `watch_progress`，否则守护每 3 秒写进度会击穿所有缓存。封面展示 URL 的 `?v=` 带文件 `mtime_ns+size`，换图自动失效；`thumb_data_uri` 仅保留给旧 data URI 入参，不再出现在展示链路。
 
-页面端到端还有两处曾被「接口毫秒级」掩盖：看过的列表原先等 `sync_watched_auto` + 封面 + `get_work_meta` 才首屏，追剧列表每次重拉全量。现在看过的列表先出骨架与表格、封面/标注异步补画（表格模式不取封面），追剧列表用 `watchlistCache` 二次进入秒开；`tests/test_ui_open_perf.py` 静态守护。用户 2026-12-03 实测慢时，窗口进程还是 22:17 启动的旧 debug 二进制，而修复版 exe 22:45 才生成——**必须重启窗口才生效**。
+页面端到端还有四处曾被「接口毫秒级」掩盖（用户 2026-12-03 二轮反馈「点击快了一点但仍不丝滑」）：
+1. `sync_watched_auto` 的 8 秒节流时钟原先存在每次 dispatch 新建的 `SyncCtx` 里，等于没节流；切一次看过列表就全量扫一遍 `watch_progress`。现在 `SyncCtx` 挂在 `Api` 上跨请求复用，冷同步 53ms、8 秒内再调 12ms。
+2. wry 的 IPC handler 原先在 WebView UI 线程同步跑 DB/缩略图/扫描，数据接口虽快却直接卡住渲染线程；现在 dispatch 丢到工作线程，结果用 `EventLoopProxy` 回灌 resolve 脚本。
+3. 看过的 / 追剧列表二次进入用 `watchedCache` / `watchlistCache` 先上屏，后台校验指纹没变就不整表重建；封面到位用 `patchCardCovers` 局部换图，不再为每个批次整墙 `innerHTML`。文档与契约在 `tests/test_ui_open_perf.py`。
+4. 封面展示原先加载原图：测试库 295 张合计 123.6MB（中位数 419KB / p90 793KB）。现在后端预生成 400px JPEG q80 到 `<数据目录>/thumbs`，走 `mv://localhost/__thumb/...`；缩略图合计 8.0MB（中位数 28KB / p90 37KB），启动后台预热，冷生成 530ms/40 张、命中 34ms。
+
+用户实测慢时窗口进程还是 22:17 启动的旧 debug 二进制，而修复版 exe 23:16 才生成——**必须重启窗口才生效**。
 
 ## 7. 测试与版本（细节）
 

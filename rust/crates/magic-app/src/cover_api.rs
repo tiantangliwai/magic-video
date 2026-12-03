@@ -1,4 +1,4 @@
-//! 封面本地闭环（任务 56）：data URI / 缩略图缓存 / 人工封面落盘 / 清除墓碑。
+//! 封面本地闭环（任务 56）：本地协议缩略图 / data URI 兼容入口 / 人工封面落盘 / 清除墓碑。
 //! 对应 app/covers.py 与 app/api.py 的 cover_data_uris / set_cover / clear_cover。
 //! 网络抓取不在此模块（后续切片）；这里只做本地文件 + DB + 图片处理。
 
@@ -72,7 +72,7 @@ fn url_escape(value: &str) -> String {
     out
 }
 
-/// 本地协议短 URL：封面不再转 base64 过 IPC，直接由 WebView2 并行加载原始图片。
+/// 本地协议短 URL：封面不再转 base64 过 IPC，直接由 WebView2 并行加载。
 /// 查询串带 mtime+size 指纹，换图后浏览器不会命中旧缓存。
 fn cover_url(name: &str, source: &Path) -> Option<String> {
     let clean = Path::new(name).file_name()?.to_str()?;
@@ -80,6 +80,46 @@ fn cover_url(name: &str, source: &Path) -> Option<String> {
         return None;
     }
     Some(format!("mv://localhost/__cover/{}?v={}", url_escape(clean), sig(source)))
+}
+
+/// 展示用缩略图：400px JPEG q80 物化到 data_dir/thumbs，返回本地协议 URL。
+/// 测试库原图中位数 419KB / p90 793KB，缩略图中位数 28KB / p90 37KB；
+/// WebView2 不再解码整张大图，这是媒体库封面墙剩余的主要耗时点。
+fn thumb_url(name: &str, source: &Path, data_dir: &Path) -> Option<String> {
+    let clean = Path::new(name).file_name()?.to_str()?;
+    if clean.is_empty() || clean == "." || clean == ".." {
+        return None;
+    }
+    let signature = sig(source);
+    if signature.is_empty() {
+        return None;
+    }
+    let stem = Path::new(clean).file_stem()?.to_str()?;
+    let thumb_name = format!("{stem}-{signature}.jpg");
+    let thumb_dir = data_dir.join("thumbs");
+    let target = thumb_dir.join(&thumb_name);
+    if std::fs::metadata(&target).map(|m| m.len() > 0).unwrap_or(false) {
+        return Some(format!("mv://localhost/__thumb/{}?v={}", url_escape(&thumb_name), signature));
+    }
+    let bytes = std::fs::read(source).ok()?;
+    if !validate_image_bytes(&bytes).0 {
+        return None;
+    }
+    let img = image::load_from_memory(&bytes).ok()?;
+    let thumb = img.thumbnail(THUMB_MAX_EDGE, THUMB_MAX_EDGE);
+    let mut buf = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80);
+    let rgb = if thumb.color().has_alpha() {
+        image::DynamicImage::ImageRgba8(thumb.to_rgba8())
+    } else {
+        thumb
+    };
+    encoder.encode_image(&rgb.to_rgb8()).ok()?;
+    std::fs::create_dir_all(&thumb_dir).ok()?;
+    let part = thumb_dir.join(format!("{thumb_name}.part"));
+    std::fs::write(&part, &buf).ok()?;
+    std::fs::rename(&part, &target).ok()?;
+    Some(format!("mv://localhost/__thumb/{}?v={}", url_escape(&thumb_name), signature))
 }
 
 /// 缩略图 data URI：命中 mtime_ns+size 缓存则复用，否则 LANCZOS3 缩到 400px + JPEG q80。
@@ -171,8 +211,8 @@ pub fn mark_cleared(db_path: &str, key: &str, cleared: bool) {
 /// 前端 coverUris() 用「调用方传入的作品名」作 key 回查（卡片 data-title / 剧集墙
 /// work_key / 看过的列表 key 都是原始标题），因此这里必须以 title 为键。
 /// 曾错用文件名（缓存文件名 hash.jpg）作键，导致封面全部生成成功却永远显示占位图。
-/// 同一张封面被多个标题命中时，data URI 仍只生成一次（按文件名去重缓存）。
-pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir: &Path, _data_dir: &Path) -> Value {
+/// 同一张封面被多个标题命中时，缩略图仍只生成一次（按文件名去重缓存）。
+pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir: &Path, data_dir: &Path) -> Value {
     let mut out = Map::new();
     let cleared = cleared_set(db_path);
     let mut cache: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
@@ -262,7 +302,8 @@ pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir:
             }
         }
         let uri = cache.entry(name.clone()).or_insert_with(|| {
-            cover_url(&name, &cover_dir.join(&name))
+            let source = cover_dir.join(&name);
+            thumb_url(&name, &source, data_dir).or_else(|| cover_url(&name, &source))
         });
         if let Some(u) = uri { out.insert(title.clone(), Value::String(u.clone())); }
     }

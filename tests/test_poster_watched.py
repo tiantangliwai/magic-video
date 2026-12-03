@@ -484,9 +484,12 @@ class CoverUriKeyTests(unittest.TestCase):
         self.assertIn("map(t => String(t == null ? '' : t))", block)
         self.assertIn("filter(t => t.trim())", block)
         self.assertNotIn("map(t => String(t || '').trim())", block)
-        # 返回 map 的 key 就是 list 里的原样标题
-        self.assertIn("list.forEach(t => { if (coverUriCache.has(t)) out[t] = coverUriCache.get(t); })",
-                      block)
+        # 返回 map 的 key 就是 list 里的原样标题（收敛到同步 helper）
+        self.assertIn("return coverUriMap(list);", block)
+        helper = self.js.split("function coverUriMap(titles) {", 1)[1].split(
+            "function patchCardCovers", 1)[0]
+        self.assertIn("if (coverUriCache.has(t)) out[t] = coverUriCache.get(t);", helper)
+        self.assertNotIn("t.trim()", helper)
 
     def test_refresh_helper_uses_original_title_key(self):
         block = self.js.split("async function refreshPosterCoverCard(title) {", 1)[1].split(

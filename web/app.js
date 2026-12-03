@@ -58,9 +58,19 @@ let watchedEditing = 0;
 let watchedEditField = 'title';     // 'title'（改名）| 'season_no'（双击第几季）
 let watchedGrouped = false;         // 表格视图默认平铺，不按作品折叠
 let watchedViewMode = 'table';      // 看过的列表：默认平铺表格，卡片墙仍可一键切换
-let watchedCovers = {};             // 作品名 -> 封面 data URI（只读缓存，不触发抓取任务）
+let watchedCovers = {};             // 作品名 -> 封面本地 URL（只读缓存，不触发抓取任务）
 let watchedMetas = {};              // 'watched::<作品名>' -> { rating, tags }（作品级标注）
 let watchedFolders = {};            // watched_list.id -> 匹配到的本地目录（只用来决定按钮显隐）
+// 二次进入先画上次数据，再后台校验；数据指纹没变就不整表重绘。
+let watchedCache = { data: null, folders: null, fp: '', foldersFp: '', at: 0 };
+function watchedFingerprint(rows) {
+  return JSON.stringify((rows || []).map(r => [r.id, r.title, r.title_cn, r.season_no,
+    r.episode_from, r.episode_to, r.match_by, r.status, r.note, r.imported_at]));
+}
+function watchedTitles(rows) {
+  return [...new Set((rows || []).flatMap(r => [r.title, r.title_cn])
+    .map(v => String(v || '').trim()).filter(Boolean))];
+}
 
 // 看过的列表没有媒体库分组 id，评分 key 用作品名加前缀，避免和剧集墙的
 // `series::*` 分组 key 撞车（同一部作品若本地有文件，两处评分各自独立）。
@@ -170,7 +180,41 @@ async function openBluetoothSettings() {
 
 function setContent(html) { document.getElementById('content').innerHTML = html; }
 
-// 批量取封面 data URI：只请求缓存里没有的标题，返回 {title: dataURI}。
+// 同步取出已经缓存的封面 URL：二次进入页面时可直接画带封面的卡片，
+// 不必先画占位再整墙重绘一次。
+function coverUriMap(titles) {
+  const out = {};
+  for (const t of new Set((titles || []).map(t => String(t == null ? '' : t)))) {
+    if (coverUriCache.has(t)) out[t] = coverUriCache.get(t);
+  }
+  return out;
+}
+
+// 局部补图：只替换占位节点 / 改 img.src，不再为每个批次整墙 innerHTML 重建。
+// 400px 缩略图已由后端物化，这里只做轻量 DOM patch，保持点击后的滚动与输入流畅。
+function patchCardCovers(root, map) {
+  if (!root || !map) return;
+  for (const card of root.querySelectorAll('.poster-card[data-title]')) {
+    const url = map[card.dataset.title];
+    if (!url) continue;
+    let img = card.querySelector('img[data-cover-title]');
+    if (img) {
+      if (img.getAttribute('src') !== url) img.setAttribute('src', url);
+      continue;
+    }
+    const ph = card.querySelector('.poster-placeholder');
+    if (!ph) continue;
+    const next = document.createElement('img');
+    next.className = 'poster-art';
+    next.dataset.coverTitle = card.dataset.title;
+    next.alt = card.dataset.title;
+    next.loading = 'lazy';
+    next.src = url;
+    ph.replaceWith(next);
+  }
+}
+
+// 批量取封面本地 URL：只请求缓存里没有的标题，返回 {title: url}。
 // 人工设定 / 恢复自动封面后调用 invalidateCoverCache() 让旧图不再命中。
 async function coverUris(titles, onBatch) {
   // 标题必须原样作为缓存 / 返回 key：调用方（剧集墙卡片 data-title、媒体库卡片标题、
@@ -179,8 +223,8 @@ async function coverUris(titles, onBatch) {
   // trim 只用来判断「是否纯空白」，不改变 key 本身。
   const list = [...new Set((titles || []).map(t => String(t == null ? '' : t)).filter(t => t.trim()))];
   const need = list.filter(t => !coverUriCache.has(t));
-  // 分批取：一次把 300+ 张封面的 base64 塞过 JS 桥会让 WebView 渲染线程卡死。
-  // 每批 40 张、批间让出主线程，卡片能逐批画出来；首次生成缩略图也不再整页假死。
+  // 分批取：即使只是短 URL，首次生成 300+ 张缩略图也要避免一次长任务。
+  // 每批 40 张、批间让出主线程，卡片能逐批补图；已缓存标题直接秒回。
   const BATCH = 40;
   for (let i = 0; i < need.length; i += BATCH) {
     const slice = need.slice(i, i + BATCH);
@@ -196,9 +240,7 @@ async function coverUris(titles, onBatch) {
     // 让出渲染线程：给浏览器机会处理输入事件与已到位的卡片，避免整页无响应
     await new Promise(r => setTimeout(r, 0));
   }
-  const out = {};
-  list.forEach(t => { if (coverUriCache.has(t)) out[t] = coverUriCache.get(t); });
-  return out;
+  return coverUriMap(list);
 }
 
 // 精确失效一张封面缓存；不传 title 时全部清空（兼容旧调用）。
@@ -952,18 +994,21 @@ async function loadFileList() {
       <button class="btn btn-sm" data-action="file-flat">切回平铺列表</button>`;
     if (summary) summary.textContent = '每部作品一张封面卡片，只显示一个作品名；点「查看分集」带搜索词进入剧集展示';
     const cards = data.cards || [];
-    // 两段式渲染：先用占位卡片画出整面墙（立刻有画面），封面 data URI 到位后再补一次。
-    // 之前是「等几百张 base64 全部转换完才首次渲染」，切到媒体库的卡顿主要来自这里。
+    // 两段式渲染：已有封面直接画进首帧；缺的只做局部 patch，不再整墙 innerHTML 重建。
+    const cached = coverUriMap(titles);
+    const allCached = titles.length > 0 && Object.keys(cached).length === titles.length;
     const paint = (coverMap) => {
       box.innerHTML = cards.length
         ? `<div class="poster-grid">${cards.map(c => posterCardHtml(c, (coverMap || {})[c.title], fileListState.editMode)).join('')}</div>`
         : empty('还没有作品卡片', '先扫描目录；封面可在「后台进程」页抓取');
     };
-    paint({});
-    if (titles.length) {
-      // data.covers 存回 data URI：repaintFileList / 单卡刷新共用这份缓存
-      data.covers = await coverUris(titles);
-      paint(data.covers);
+    paint(cached);
+    if (titles.length && !allCached) {
+      // data.covers 存回本地 URL：repaintFileList / 单卡刷新共用这份缓存
+      data.covers = await coverUris(titles, partial => patchCardCovers(box, partial));
+      patchCardCovers(box, data.covers);
+    } else {
+      data.covers = cached;
     }
     fileListCache = { mode, data };
     return;
@@ -1145,7 +1190,7 @@ function watchedCardsHtml(groups) {
   const cards = groups.map(g => {
     const cover = watchedCovers[g.key] || watchedCovers[g.title] || watchedCovers[g.cn] || '';
     const art = cover
-      ? `<img class="poster-art" src="${cover}" alt="${esc(g.key)}" loading="lazy">`
+      ? `<img class="poster-art" data-cover-title="${esc(g.key)}" src="${cover}" alt="${esc(g.key)}" loading="lazy">`
       : `<div class="poster-art poster-placeholder"><span>${esc((g.key || '?').slice(0, 2))}</span></div>`;
     const seasons = g.seasons.size ? `<span class="poster-tag">${g.seasons.size} 季</span>` : '';
     // 一张卡可能对应多季/多条，取组内第一条能匹配到本地目录的记录
@@ -1248,33 +1293,60 @@ async function renderWatched() {
   const input = document.getElementById('watchedSearch');
   if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
 
-  // 静默兜底同步：失败或慢都不阻塞列表；有新行时首屏画出后再局部刷新。
-  const syncPromise = call('sync_watched_auto').catch(() => null);
-  // 列表数据与「匹配到的本地目录」并行取；目录接口异常时只隐藏按钮，不影响列表本身
-  const [rows, folderData] = await Promise.all([
-    call('get_watched_list', 0),
-    call('watched_folders').catch(() => ({ folders: {} })),
-  ]);
-  watchedRows = rows;
-  watchedFolders = (folderData && folderData.folders) || {};
-  watchedEditing = 0;
-  watchedEditField = 'title';
-  watchedCovers = {};
-  watchedMetas = {};
-  renderWatchedRows();
+  // 二次进入：先用上次数据同步上屏，IPC 校验放后台；数据没变就不重绘整张表。
+  const cached = !watchedKeyword && watchedCache.data ? watchedCache : null;
+  if (cached) {
+    watchedRows = cached.data;
+    watchedFolders = cached.folders || {};
+    watchedEditing = 0;
+    watchedEditField = 'title';
+    watchedCovers = coverUriMap(watchedTitles(watchedRows));
+    watchedMetas = {};
+    renderWatchedRows();
+  }
 
-  void (async () => {
-    const autoSynced = await syncPromise;
-    if (!autoSynced || !autoSynced.added) return;
-    toast(`已自动同步 ${autoSynced.added} 部作品到看过的列表`);
-    try {
-      watchedRows = await call('get_watched_list', 0);
+  const dataPromise = (async () => {
+    // 静默兜底同步：节流在后端 8 秒；失败或慢都不阻塞列表。
+    const syncPromise = call('sync_watched_auto').catch(() => null);
+    // 列表数据与「匹配到的本地目录」并行取；目录接口异常时只隐藏按钮，不影响列表本身
+    const [rows, folderData] = await Promise.all([
+      call('get_watched_list', 0),
+      call('watched_folders').catch(() => ({ folders: {} })),
+    ]);
+    const folders = (folderData && folderData.folders) || {};
+    const fp = watchedFingerprint(rows);
+    const foldersFp = JSON.stringify(folders);
+    const changed = !cached || fp !== watchedCache.fp || foldersFp !== watchedCache.foldersFp;
+    watchedRows = rows;
+    watchedFolders = folders;
+    if (changed) {
+      watchedCache = { data: rows, folders, fp, foldersFp, at: Date.now() };
+      watchedEditing = 0;
+      watchedEditField = 'title';
+      watchedCovers = coverUriMap(watchedTitles(rows));
+      watchedMetas = {};
       renderWatchedRows();
-    } catch (_) { /* 首屏数据已可用，刷新失败不影响使用 */ }
+    }
+    const autoSynced = await syncPromise;
+    if (autoSynced && autoSynced.added) {
+      toast(`已自动同步 ${autoSynced.added} 部作品到看过的列表`);
+      try {
+        const fresh = await call('get_watched_list', 0);
+        const freshFp = watchedFingerprint(fresh);
+        if (freshFp !== watchedCache.fp) {
+          watchedRows = fresh;
+          watchedCache = { ...watchedCache, data: fresh, fp: freshFp, at: Date.now() };
+          renderWatchedRows();
+        }
+      } catch (_) { /* 首屏数据已可用，刷新失败不影响使用 */ }
+    }
+    return rows;
   })();
+  if (!cached) await dataPromise;
 
   void (async () => {
-    const metaKeys = groupWatchedRows(watchedRows).map(g => watchedMetaKey(g.key));
+    const rows = await dataPromise;
+    const metaKeys = groupWatchedRows(rows).map(g => watchedMetaKey(g.key));
     if (!metaKeys.length) return;
     try {
       const metaRes = await call('get_work_meta', metaKeys);
@@ -1285,16 +1357,18 @@ async function renderWatched() {
 
   // 封面只在卡片墙需要；表格模式完全不请求，避免 1400+ 标题拖慢打开速度。
   if (!cards) return;
-  const titles = [...new Set(watchedRows.flatMap(r => [r.title, r.title_cn])
-    .map(v => String(v || '').trim()).filter(Boolean))];
-  if (!titles.length) return;
-  void coverUris(titles, partial => {
-    watchedCovers = partial;
-    renderWatchedRows();
-  }).then(map => {
-    watchedCovers = map;
-    renderWatchedRows();
-  });
+  void (async () => {
+    const rows = await dataPromise;
+    const titles = watchedTitles(rows);
+    if (!titles.length) return;
+    void coverUris(titles, partial => {
+      watchedCovers = { ...watchedCovers, ...partial };
+      patchCardCovers(document.getElementById('watchedCards'), partial);
+    }).then(map => {
+      watchedCovers = map;
+      patchCardCovers(document.getElementById('watchedCards'), map);
+    });
+  })();
 }
 
 async function renderImport() {
@@ -1856,7 +1930,11 @@ let procPollTimer = null;
 let watchlistState = { items: [], keyword: '', open: new Set(), loading: false,
   downloaded: 0, pending: 0, matched: 0 };
 // 最近一次全量数据：切回追剧列表先本地重绘，再后台刷新，避免每次都等 IPC + 全量 DOM。
-let watchlistCache = { data: null, at: 0 };
+let watchlistCache = { data: null, at: 0, fp: '' };
+function watchlistFingerprint(data) {
+  return JSON.stringify([data && data.items, num(data && data.downloaded),
+    num(data && data.pending), num(data && data.matched)]);
+}
 let procState = { daemon: {}, covers: {}, cover_dir: '', remote: {} };
 
 // 封面抓取进度只属于「后台进程」页：停留在该页时才轮询，离开立刻停，不是常驻定时任务
@@ -1894,7 +1972,7 @@ function posterStateTag(card) {
 // 两个页面各自独立记忆，避免在媒体库切了模式把剧集墙也一起改掉。
 function posterCardHtml(card, cover, editMode = posterState.editMode) {
   const art = cover
-    ? `<img class="poster-art" src="${cover}" alt="${esc(card.title)}" loading="lazy">`
+    ? `<img class="poster-art" data-cover-title="${esc(card.title)}" src="${cover}" alt="${esc(card.title)}" loading="lazy">`
     : `<div class="poster-art poster-placeholder"><span>${esc((card.title || '?').slice(0, 2))}</span></div>`;
   // 作品标注（P2-4）：评分与标签都挂在作品上，季卡片共用同一个 key
   const metaKey = card.work_key || card.group_id || card.title;
@@ -2440,7 +2518,11 @@ async function loadWatchlist() {
     watchlistState.downloaded = num(data.downloaded);
     watchlistState.pending = num(data.pending);
     watchlistState.matched = num(data.matched);
-    if (!watchlistState.keyword) watchlistCache = { data, at: Date.now() };
+    const fp = watchlistFingerprint(data);
+    if (!watchlistState.keyword) {
+      if (fp === watchlistCache.fp && watchlistCache.data) return;  // 后台刷新结果没变化，不重复重建 DOM
+      watchlistCache = { data, at: Date.now(), fp };
+    }
     renderWatchlistRows();
   } catch (err) {
     const box = document.getElementById('wlDownloaded');
@@ -2485,6 +2567,9 @@ async function renderWatchlist() {
     watchlistState.pending = num(data.pending);
     watchlistState.matched = num(data.matched);
     renderWatchlistRows();
+    // 缓存已经上屏，后台刷新不挡点击；只有数据真变了才由 loadWatchlist 重绘。
+    void loadWatchlist();
+    return;
   }
   await loadWatchlist();
 }
