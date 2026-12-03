@@ -100,6 +100,10 @@ impl Api {
             "embed_stop" => self.embed_stop(args),
             "open_bluetooth_settings" => self.open_bluetooth_settings(args),
             "daemon_running" => self.daemon_running(args),
+            "process_status" => self.process_status(),
+            // Python 版返回内存里的 _last_scan（仅本次会话扫描后才有）。Rust 扫描在独立
+            // 进程执行，主窗口不持有该结果；返回 null 让前端跳过「上次扫描」提示即可。
+            "get_last_scan" => (true, Value::Null),
             "start_daemon" => self.start_daemon(args),
             "stop_daemon" => self.stop_daemon(args),
             "ensure_daemon_auto_start" => self.ensure_daemon_auto_start(args),
@@ -436,6 +440,82 @@ impl Api {
     fn now_secs() -> i64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default().as_secs() as i64
+    }
+
+    /// 「后台进程」页一次取回守护 / 封面 / 快照 / 远程状态，纯只读。
+    /// 对齐 Python api.py::process_status；缺数据的地方给确定性的空值，
+    /// 绝不让前端停在「检测中…」。
+    fn process_status(&self) -> (bool, Value) {
+        let db = self.db_path().to_string_lossy().to_string();
+        let defaults = std::collections::HashMap::new();
+        let gs = |k: &str| -> String {
+            magic_db::get_setting(&db, k, None, &defaults).ok().flatten().unwrap_or_default()
+        };
+        let hb = self.daemon_heartbeat();
+        let daemon_running = hb > 0 && Self::now_secs() - hb <= 6;
+        let auto_start = {
+            let v = gs("daemon_auto_start");
+            !v.is_empty() && v != "0" && v.to_lowercase() != "false"
+        };
+        let cover = self.cover_status(&[]).1;
+        let cached = cover.get("cached").and_then(|v| v.as_i64()).unwrap_or(0);
+        let covers = json!({
+            "ok": true, "running": false, "total": 0, "done": 0, "failed": 0,
+            "current": "", "last_query": "", "last_hit": "", "recent_failures": [],
+            "source_hits": {}, "started_at": "", "finished_at": "", "error": "",
+            "cancel": false, "cached": cached,
+        });
+        // 快照包目录：与 Python snapshot.DOCS 一致，找不到就返回空状态。
+        let docs = self.resource_dir.join("docs");
+        let mut latest = Value::Null;
+        let mut total = 0i64;
+        if let Ok(rd) = std::fs::read_dir(&docs) {
+            let mut pkgs: Vec<_> = rd.filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("封面积累_")
+                    && e.file_name().to_string_lossy().ends_with(".tar.gz"))
+                .filter_map(|e| e.metadata().ok().map(|m| (m.modified().ok(), e)))
+                .collect();
+            pkgs.sort_by(|a, b| b.0.cmp(&a.0));
+            total = pkgs.len() as i64;
+            if let Some((Some(mt), e)) = pkgs.first() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                let saved_at = chrono::DateTime::<chrono::Local>::from(mt.clone())
+                    .format("%Y-%m-%d %H:%M:%S").to_string();
+                latest = json!({"name": name, "size": size, "saved_at": saved_at});
+            }
+        }
+        let vault = gs("obsidian_vault");
+        let notes_rel = gs("obsidian_notes");
+        let notes = if vault.is_empty() { String::new() } else {
+            PathBuf::from(&vault).join(if notes_rel.is_empty() { "Magic Video" } else { &notes_rel })
+                .to_string_lossy().to_string()
+        };
+        let (generated_at, counts) = {
+            let manifest = PathBuf::from(&notes).join("manifest.json");
+            match std::fs::read_to_string(manifest).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+                Some(m) => (
+                    m.get("generated_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    m.get("counts").cloned().unwrap_or(json!({})),
+                ),
+                None => (String::new(), json!({})),
+            }
+        };
+        let port = gs("remote_port").parse::<i64>().unwrap_or(8766);
+        let remote = json!({
+            "ok": true, "running": false, "listening": false, "pid": Value::Null,
+            "port": port, "bind": gs("remote_bind"), "token_set": !gs("remote_token").is_empty(),
+        });
+        (true, json!({
+            "ok": true,
+            "daemon": {"running": daemon_running, "pid": Value::Null, "auto_start": auto_start},
+            "covers": covers,
+            "cover_dir": self.cover_dir().to_string_lossy().to_string(),
+            "snapshot": {"ok": true, "total": total, "latest": latest,
+                "generated_at": generated_at, "counts": counts,
+                "notes": notes, "vault": vault},
+            "remote": remote,
+        }))
     }
 
     fn daemon_running(&self, _args: &[Value]) -> (bool, Value) {

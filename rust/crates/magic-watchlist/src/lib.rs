@@ -624,13 +624,15 @@ pub fn items(
         &[],
     )?;
     let kw = magic_text::normalize(keyword);
+    // 锚点索引整批只建一次：旧实现每部剧都重建 2105 行索引，874 部 ≈ 35 秒。
+    let anchor = build_anchor_index(media);
     let mut out: Vec<Value> = Vec::new();
     for r in &rows {
         let title = py_str(r.get("title"));
         if !kw.is_empty() && !magic_text::normalize(&title).contains(&kw) {
             continue;
         }
-        let m = match_files(&title, media);
+        let m = match_files_with_anchor(&title, media, &anchor);
         let mut item = r.clone();
         item.insert("downloaded".into(), Value::Number(int_or(r.get("downloaded"), 0).into()));
         item.insert("match_count".into(), Value::Number(m.count.into()));

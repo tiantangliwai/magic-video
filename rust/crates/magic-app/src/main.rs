@@ -83,7 +83,23 @@ fn main() -> wry::Result<()> {
     let mut layout = Layout::resolve(true, &exe_dir, &data_override, portable);
     layout.resource_dir = resource_dir;
     let layout = Arc::new(layout);
-    let theme = std::env::var("MAGIC_VIDEO_THEME").unwrap_or_else(|_| "light".to_string());
+    // 主题来源优先级：环境变量（调试强制）> 数据库 settings.theme（用户保存）> light。
+    // 关键：必须读数据库，否则用户选了 dark 重启后首屏 URL 和原生标题栏仍是浅色，
+    // 前端 applyTheme 只改网页、改不了原生标题栏，就会出现「网页黑、表头白」。
+    let env_theme = std::env::var("MAGIC_VIDEO_THEME").unwrap_or_default();
+    let db_theme = {
+        let db = layout.data_dir.join("library.db").to_string_lossy().to_string();
+        let empty: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        magic_db::get_setting(&db, "theme", None, &empty)
+            .ok().flatten().unwrap_or_default().trim().to_lowercase()
+    };
+    let theme = if env_theme == "light" || env_theme == "dark" {
+        env_theme
+    } else if db_theme == "light" || db_theme == "dark" {
+        db_theme
+    } else {
+        "light".to_string()
+    };
     let is_dark = magic_native::theme::is_dark(Some(&theme));
     DARK_THEME.store(is_dark, Ordering::Relaxed);
     let web_dir = Arc::new(layout.web_dir());
@@ -91,10 +107,13 @@ fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    // with_theme 让 tao 接管原生标题栏配色：系统偏好变化时 tao 会用 preferred_theme
+    // 覆盖，不再把标题栏刷回白色（等价于 Python 版 hook is_dark_theme 的效果）。
     let window = WindowBuilder::new()
         .with_title("Magic Video")
         .with_inner_size(tao::dpi::LogicalSize::new(1180.0, 780.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(960.0, 620.0))
+        .with_theme(Some(if is_dark { tao::window::Theme::Dark } else { tao::window::Theme::Light }))
         .build(&event_loop)
         .expect("创建主窗口失败");
 
@@ -153,6 +172,8 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(UserEvent::ApplyTheme(dark)) => {
                 DARK_THEME.store(dark, Ordering::Relaxed);
+                // tao 接管标题栏：设置 preferred_theme 后，系统偏好变化也不会刷白。
+                window.set_theme(Some(if dark { tao::window::Theme::Dark } else { tao::window::Theme::Light }));
                 #[cfg(windows)]
                 {
                     let hwnd = window.hwnd();

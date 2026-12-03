@@ -29,6 +29,20 @@
 | `bun run check` | `compileall` + `node --check web/app.js` | 语法门禁 |
 | `bun run selftest` | `magic-video.exe --selftest` | 构建产物自检 |
 | `bun run restore -- --dry-run` / `bun run restore` | `bun:sqlite` 事务 | 从 11/19 备份恢复被 parity 污染的 5 张业务表；先预览再写，保留较新的 watchlist/settings |
+| `bun run test:db` | `python scripts/sync_test_db.py` | 从正库只读快照同步标准测试库 `data/_test`（DB + 封面），**只写测试库、不碰正库** |
+| `bun run test:app` | 用 `data/_test` 启动 Rust 主程序 | UI 检查 / 手动验证固定走测试库，正库零写入 |
+
+### 0.2 标准测试库（2026-12-03 用户要求）
+
+> 用户原话：「备份出来一个测试数据库，所有测试代码都跑测试库的数据，不要动正库的数据」
+
+| 测试类型 | 数据目录 | 隔离手段 |
+|---|---|---|
+| Python 单测 | 每位用例独立临时库 | `IsolatedDbTestCase` + `db_guard.py` 全局拦截正库连接 |
+| Rust / API parity | `data/_*_parity`（临时目录） | `rust/parity/_guard.py` 硬闸，只认 `data/_*` 或 temp 含 parity 的目录 |
+| UI 检查 / 手动诊断 / `--api-parity` | **`data/_test`（标准测试库）** | `bun run test:db` 以 `mode=ro` 打开正库做 backup 快照；`bun run test:app` 固定指向它 |
+
+`scripts/sync_test_db.py` 是唯一允许读正库做快照的脚本，用 sqlite backup API 一致性复制（正库被软件占用 / WAL 也安全），**从不以可写方式连接正库**。`tests/test_test_database.py` 静态守护这些约束。测试库在 gitignore 的 `data/` 下，不入库。
 
 > Bun 只是**命令入口**，底层继续复用既有构建/测试脚本；生产产物仍是零 Python 运行时的 Rust exe，不随包分发 Bun 或 Python。
 

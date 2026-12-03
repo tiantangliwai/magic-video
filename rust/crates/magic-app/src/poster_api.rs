@@ -320,7 +320,7 @@ pub fn get_poster_wall(ctx: &PosterCtx, args: &[Value]) -> Value {
     let max_cards = int_or(opt.get("limit"), default_limit).clamp(1, 2000) as usize;
 
     let dbctx = super::service_api::DbCtx::new(&ctx.data_dir);
-    let tree = super::service_api::build_series_tree(&dbctx);
+    let tree = super::service_api::build_series_tree_cached(&dbctx);
     let groups = tree.get("groups").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let matches = watched_matches(ctx);
     let mut cards = Vec::new();

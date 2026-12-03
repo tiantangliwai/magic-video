@@ -134,6 +134,29 @@ async function test(argv) {
   await run(findPython(), ["run_changed_tests.py", ...args]);
 }
 
+// 标准测试库：所有需要真实数据形态的检查都用它，绝不读正库 D:\magicvideo。
+// 同步脚本以 mode=ro 打开正库做 backup，只写 data/_test。
+async function testData(argv) {
+  const args = argv.filter((item) => item !== "--");
+  await run(findPython(), ["scripts/sync_test_db.py", ...args]);
+}
+
+// 用标准测试库启动主程序（UI 检查 / 手动验证），DB 与封面都在 data/_test。
+async function testApp(argv) {
+  const { flags, forward } = splitFlags(argv);
+  const exe = existsSync(EXE_DEBUG) ? EXE_DEBUG : await build("debug");
+  const dataDir = path.join(ROOT, "data", "_test");
+  if (!existsSync(path.join(dataDir, "library.db"))) {
+    await testData([]);
+  }
+  const exeArgs = [...forward];
+  if (!flags.has("--no-devtools")) exeArgs.push("--debug");
+  console.log(`[bun] 测试库数据目录：${dataDir}（正库只读、不会被写入）`);
+  await run(exe, exeArgs, {
+    env: envOf({ MAGIC_VIDEO_DATA_DIR: dataDir, MAGIC_VIDEO_RES_DIR: ROOT }),
+  });
+}
+
 async function check() {
   const py = findPython();
   const rootPy = readdirSync(ROOT).filter((name) => name.endsWith(".py"));
@@ -170,12 +193,17 @@ function help() {
   bun run build:debug          仅 cargo debug 构建
   bun run package              构建 ZIP + MSI（可追加 --no-msi / --skip-build）
   bun run test                 增量单测（可追加 --list / --module tests.test_x）
+  bun run test:db              从正库只读快照同步标准测试库 data/_test（含封面）
+  bun run test:app             用标准测试库启动主程序做 UI 检查（正库零写入）
   bun run check                compileall + node --check
   bun run selftest             对构建产物跑 --selftest
   bun run restore -- --dry-run 预览从 11/19 备份恢复被污染的业务表（不写库）
   bun run restore              事务恢复 watched_list / media_files / 进度 / 会话 / 目录
 
-说明：dev 会自动复制真实库成 data/dev/library.db，只调试副本、不写真实记录。`);
+测试库铁律：所有需要真实数据形态的测试 / UI 检查 / API parity 一律读
+data/_test/library.db；bun run test:db 以 mode=ro 打开正库做快照，只写测试库，
+不碰正库一个字节。Python 单测仍用每位用例独立临时库 + db_guard 硬拦正库。
+dev 会自动复制真实库成 data/dev/library.db，只调试副本、不写真实记录。`);
 }
 
 const [command, ...args] = process.argv.slice(2);
@@ -190,6 +218,8 @@ if (!command || command === "--help" || command === "-h" || command === "help") 
     "build:debug": () => build("debug"),
     "package": packageApp,
     test,
+    "test:db": testData,
+    "test:app": testApp,
     check,
     selftest,
     restore: () => run(process.execPath, ["scripts/restore.mjs", ...args]),

@@ -241,7 +241,8 @@ fn existing_folder(folder: &str, roots: &[String]) -> String {
     String::new()
 }
 
-fn watched_folder_for(title: &str, title_cn: &str, media: &[magic_watchlist::MediaRow], roots: &[String]) -> String {
+fn watched_folder_for(title: &str, title_cn: &str, media: &[magic_watchlist::MediaRow],
+                      anchor: &std::collections::HashMap<String, Vec<usize>>, roots: &[String]) -> String {
     // dict.fromkeys 保序去重：title/title_cn 相同只跑一轮全库匹配
     let mut titles: Vec<String> = Vec::new();
     for candidate in [title, title_cn] {
@@ -251,7 +252,7 @@ fn watched_folder_for(title: &str, title_cn: &str, media: &[magic_watchlist::Med
         }
     }
     for t in titles {
-        let result = magic_watchlist::match_files(&t, media);
+        let result = magic_watchlist::match_files_with_anchor(&t, media, anchor);
         if result.shown.is_empty() {
             continue;
         }
@@ -297,6 +298,8 @@ fn watched_folders(ctx: &MiscCtx) -> Value {
         .map(|r| py_str(r.get("path")))
         .collect();
 
+    // 与 items 同理：138 条看过记录共用一份锚点索引，不能每条重建。
+    let anchor = magic_watchlist::build_anchor_index(&media);
     let mut folders = serde_json::Map::new();
     let mut by_title: HashMap<(String, String), String> = HashMap::new();
     for row in rows {
@@ -305,7 +308,7 @@ fn watched_folders(ctx: &MiscCtx) -> Value {
         let key = (title.trim().to_string(), title_cn.trim().to_string());
         let folder = by_title
             .entry(key)
-            .or_insert_with(|| watched_folder_for(&title, &title_cn, &media, &roots))
+            .or_insert_with(|| watched_folder_for(&title, &title_cn, &media, &anchor, &roots))
             .clone();
         if !folder.is_empty() {
             folders.insert(int_or(row.get("id"), 0).to_string(), json!(folder));
@@ -366,7 +369,7 @@ fn player_adjacent(ctx: &MiscCtx, args: &[Value]) -> Value {
     };
     let step: i64 = if args.get(1).and_then(|v| v.as_str()) == Some("prev") { -1 } else { 1 };
     let dbctx = super::service_api::DbCtx::new(&ctx.data_dir);
-    let tree = super::service_api::build_series_tree(&dbctx);
+    let tree = super::service_api::build_series_tree_cached(&dbctx);
     let groups = tree.get("groups").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     for group in &groups {
         let mut files = Vec::new();
@@ -443,7 +446,8 @@ fn open_watched_folder(ctx: &MiscCtx, args: &[Value]) -> Value {
     let media = magic_watchlist::media_haystacks(&ctx.db_path, &state, &empty).unwrap_or_default();
     let roots: Vec<String> = db_rows(&ctx.db_path, "SELECT path FROM directories", &[])
         .iter().map(|r| py_str(r.get("path"))).collect();
-    let folder = watched_folder_for(&py_str(row.get("title")), &py_str(row.get("title_cn")), &media, &roots);
+    let anchor = magic_watchlist::build_anchor_index(&media);
+    let folder = watched_folder_for(&py_str(row.get("title")), &py_str(row.get("title_cn")), &media, &anchor, &roots);
     if folder.is_empty() {
         return json!({"ok": false, "error": "没有匹配到扫描目录里的对应作品，无法跳转"});
     }

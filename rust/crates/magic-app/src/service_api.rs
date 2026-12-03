@@ -185,6 +185,18 @@ pub fn build_series_tree(ctx: &DbCtx) -> Value {
     tree
 }
 
+/// 带缓存的剧集树：首建约 2.5 秒，首页/继续观看/已看完/剧集墙都会用到。
+/// 缓存键只认数据指纹（不看 mtime），20 秒内复用；守护写播放进度不会击穿。
+pub fn build_series_tree_cached(ctx: &DbCtx) -> Value {
+    let fp = super::wall_cache::fingerprint(&ctx.path);
+    if let Some(v) = super::wall_cache::get("series_tree", &fp, &ctx.path) {
+        return v;
+    }
+    let v = build_series_tree(ctx);
+    super::wall_cache::put(&ctx.path, &fp, "series_tree", &v);
+    v
+}
+
 /// Python `_prune_blacklisted_groups`：按分组标题再筛一次黑名单。
 fn prune_blacklisted_groups(groups: Vec<Value>, state: &BlacklistState) -> Vec<Value> {
     if !state.active() { return groups; }
@@ -243,7 +255,7 @@ pub fn dispatch(ctx: &DbCtx, name: &str, args: &[Value]) -> Option<(bool, Value)
         "get_completed" => {
             let mut rows = magic_service::get_completed(&ctx.path, int_arg(args, 0, 50), &ctx.pref, &ctx.state);
             if let Some(arr) = rows.as_array_mut() {
-                let tree = build_series_tree(ctx);
+                let tree = build_series_tree_cached(ctx);
                 let mapping = work_titles_from_tree(&tree);
                 attach_work_titles(arr, &mapping);
             }
@@ -262,12 +274,12 @@ pub fn dispatch(ctx: &DbCtx, name: &str, args: &[Value]) -> Option<(bool, Value)
             }
             result
         }
-        "get_media_tree" => build_series_tree(ctx),
+        "get_media_tree" => build_series_tree_cached(ctx),
         "get_continue_watching" => {
             let size = int_arg(args, 0, 50).max(1);
             let mut rows = magic_service::get_continue_watching_rows(&ctx.path, size, &ctx.pref, &ctx.state);
             if let Some(arr) = rows.as_array_mut() {
-                let tree = build_series_tree(ctx);
+                let tree = build_series_tree_cached(ctx);
                 let mapping = work_titles_from_tree(&tree);
                 attach_work_titles(arr, &mapping);
             }
