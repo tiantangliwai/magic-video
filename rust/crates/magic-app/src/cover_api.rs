@@ -4,17 +4,20 @@
 
 use base64::Engine;
 use magic_media::covers;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
+#[allow(dead_code)]
 const THUMB_MAX_EDGE: u32 = 400;
 
-/// 进程内 data URI 缓存：切页 / 重复取同一批封面时连文件读 + base64 都省掉。
+/// 进程内 data URI 缓存：保留给 set_cover 的旧 data URI 入参路径；展示链路已改成本地协议。
 /// key 带封面文件的 mtime_ns+size，换图后自动失效。
+#[allow(dead_code)]
 static URI_CACHE: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
 
+#[allow(dead_code)]
 fn cache_uri(key: String, uri: String) -> String {
     if let Ok(mut guard) = URI_CACHE.lock() {
         let map = guard.get_or_insert_with(std::collections::HashMap::new);
@@ -57,7 +60,31 @@ fn sig(path: &Path) -> String {
     }
 }
 
+fn url_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// 本地协议短 URL：封面不再转 base64 过 IPC，直接由 WebView2 并行加载原始图片。
+/// 查询串带 mtime+size 指纹，换图后浏览器不会命中旧缓存。
+fn cover_url(name: &str, source: &Path) -> Option<String> {
+    let clean = Path::new(name).file_name()?.to_str()?;
+    if clean.is_empty() || clean == "." || clean == ".." {
+        return None;
+    }
+    Some(format!("mv://localhost/__cover/{}?v={}", url_escape(clean), sig(source)))
+}
+
 /// 缩略图 data URI：命中 mtime_ns+size 缓存则复用，否则 LANCZOS3 缩到 400px + JPEG q80。
+/// 展示链路不再调用（改走本地协议），保留供旧 data URI 入参/工具链使用。
+#[allow(dead_code)]
 pub fn thumb_data_uri(name: &str, source: &Path, cover_dir: &Path, data_dir: &Path) -> Result<String, String> {
     // 防越界：只允许 cover_dir 内文件。
     let resolved = source.canonicalize().map_err(|_| "封面文件不可用".to_string())?;
@@ -139,13 +166,13 @@ pub fn mark_cleared(db_path: &str, key: &str, cleared: bool) {
     let _ = magic_db::set_setting(db_path, "cover_cleared", &serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()));
 }
 
-/// cover_data_uris(titles) → {title: data_uri}（对齐 api.py::cover_data_uris）。
+/// cover_data_uris(titles) → {title: 本地图片 URL}（键契约沿用 api.py::cover_data_uris）。
 ///
 /// 前端 coverUris() 用「调用方传入的作品名」作 key 回查（卡片 data-title / 剧集墙
 /// work_key / 看过的列表 key 都是原始标题），因此这里必须以 title 为键。
 /// 曾错用文件名（缓存文件名 hash.jpg）作键，导致封面全部生成成功却永远显示占位图。
 /// 同一张封面被多个标题命中时，data URI 仍只生成一次（按文件名去重缓存）。
-pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir: &Path, data_dir: &Path) -> Value {
+pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir: &Path, _data_dir: &Path) -> Value {
     let mut out = Map::new();
     let cleared = cleared_set(db_path);
     let mut cache: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
@@ -235,7 +262,7 @@ pub fn data_uris(titles: &[String], db_path: &str, cover_dir: &Path, assets_dir:
             }
         }
         let uri = cache.entry(name.clone()).or_insert_with(|| {
-            thumb_data_uri(&name, &cover_dir.join(&name), cover_dir, data_dir).ok()
+            cover_url(&name, &cover_dir.join(&name))
         });
         if let Some(u) = uri { out.insert(title.clone(), Value::String(u.clone())); }
     }

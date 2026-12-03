@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import threading
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
@@ -10,6 +11,10 @@ from . import config, db, runtime, scanner
 
 
 def make_icon(size: int = 64) -> Image.Image:
+    branded = Path(__file__).resolve().parents[1] / "assets" / "brand" / "app-icon.png"
+    if branded.is_file():
+        with Image.open(branded) as source:
+            return source.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((2, 2, size - 2, size - 2), radius=14, fill=(59, 110, 245, 255))

@@ -1226,38 +1226,8 @@ function renderWatchedRows() {
 }
 
 async function renderWatched() {
-  // 打开列表先静默补同步一次：主通道是守护「某集判定看完即同步」，这里兜底
-  // 守护没运行 / 那次写库失败 / 旧记录从未同步过的情况。失败绝不能挡住列表渲染。
-  let autoSynced = null;
-  try { autoSynced = await call('sync_watched_auto'); } catch (_) { /* 忽略 */ }
-  if (autoSynced && autoSynced.added) {
-    toast(`已自动同步 ${autoSynced.added} 部作品到看过的列表`);
-  }
-  // 列表数据与「匹配到的本地目录」并行取；目录接口异常时只隐藏按钮，不影响列表本身
-  const [rows, folderData] = await Promise.all([
-    call('get_watched_list', 0),
-    call('watched_folders').catch(() => ({ folders: {} })),
-  ]);
-  watchedRows = rows;
-  watchedFolders = (folderData && folderData.folders) || {};
-  watchedEditing = 0;
-  watchedEditField = 'title';
-  // 封面只读缓存：和剧集墙同一条 cover_data_uris 通道，不触发后台抓取任务
-  // 作品名与中文名都试一遍：封面缓存可能以其中任一种标题落盘
-  const titles = [...new Set(watchedRows.flatMap(r => [r.title, r.title_cn])
-    .map(v => String(v || '').trim()).filter(Boolean))];
-  watchedCovers = {};
-  if (titles.length) watchedCovers = await coverUris(titles);
-  // 作品标注（评分 / 标签）：与封面并行取，失败不影响列表本身
-  const metaKeys = groupWatchedRows(watchedRows).map(g => watchedMetaKey(g.key));
-  watchedMetas = {};
-  if (metaKeys.length) {
-    try {
-      const metaRes = await call('get_work_meta', metaKeys);
-      watchedMetas = (metaRes && metaRes.items) || {};
-    } catch (_) { /* 降级：不显示星标 */ }
-  }
   const cards = watchedViewMode === 'cards';
+  // 先出页面骨架，再并行取数据：同步 / 封面 / 作品标注都不得挡住列表首屏。
   setContent(`<div class="card watched-card"><div class="section-head"><h3>看过的列表</h3>
       <span class="badge blue" id="watchedCount">正在统计…</span></div>
     <p class="hint">你手动导入的已观看作品。<b>默认平铺表格</b>：一行一条、不按作品折叠，
@@ -1275,9 +1245,56 @@ async function renderWatched() {
     <div id="watchedCards" class="watched-cards" ${cards ? '' : 'hidden'}></div>
     <div class="table-wrap" ${cards ? 'hidden' : ''}><table><thead><tr><th>作品名</th><th>匹配方式</th><th>季</th><th>集数范围</th><th>导入时间</th><th></th></tr></thead>
     <tbody id="watchedListBody"></tbody></table></div></div>`);
-  renderWatchedRows();
   const input = document.getElementById('watchedSearch');
   if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+
+  // 静默兜底同步：失败或慢都不阻塞列表；有新行时首屏画出后再局部刷新。
+  const syncPromise = call('sync_watched_auto').catch(() => null);
+  // 列表数据与「匹配到的本地目录」并行取；目录接口异常时只隐藏按钮，不影响列表本身
+  const [rows, folderData] = await Promise.all([
+    call('get_watched_list', 0),
+    call('watched_folders').catch(() => ({ folders: {} })),
+  ]);
+  watchedRows = rows;
+  watchedFolders = (folderData && folderData.folders) || {};
+  watchedEditing = 0;
+  watchedEditField = 'title';
+  watchedCovers = {};
+  watchedMetas = {};
+  renderWatchedRows();
+
+  void (async () => {
+    const autoSynced = await syncPromise;
+    if (!autoSynced || !autoSynced.added) return;
+    toast(`已自动同步 ${autoSynced.added} 部作品到看过的列表`);
+    try {
+      watchedRows = await call('get_watched_list', 0);
+      renderWatchedRows();
+    } catch (_) { /* 首屏数据已可用，刷新失败不影响使用 */ }
+  })();
+
+  void (async () => {
+    const metaKeys = groupWatchedRows(watchedRows).map(g => watchedMetaKey(g.key));
+    if (!metaKeys.length) return;
+    try {
+      const metaRes = await call('get_work_meta', metaKeys);
+      watchedMetas = (metaRes && metaRes.items) || {};
+      renderWatchedRows();
+    } catch (_) { /* 降级：不显示星标 */ }
+  })();
+
+  // 封面只在卡片墙需要；表格模式完全不请求，避免 1400+ 标题拖慢打开速度。
+  if (!cards) return;
+  const titles = [...new Set(watchedRows.flatMap(r => [r.title, r.title_cn])
+    .map(v => String(v || '').trim()).filter(Boolean))];
+  if (!titles.length) return;
+  void coverUris(titles, partial => {
+    watchedCovers = partial;
+    renderWatchedRows();
+  }).then(map => {
+    watchedCovers = map;
+    renderWatchedRows();
+  });
 }
 
 async function renderImport() {
@@ -1838,6 +1855,8 @@ let procPollTimer = null;
 // 追剧列表：一次载入全量后本地过滤；open 记住哪些行展开了本地文件
 let watchlistState = { items: [], keyword: '', open: new Set(), loading: false,
   downloaded: 0, pending: 0, matched: 0 };
+// 最近一次全量数据：切回追剧列表先本地重绘，再后台刷新，避免每次都等 IPC + 全量 DOM。
+let watchlistCache = { data: null, at: 0 };
 let procState = { daemon: {}, covers: {}, cover_dir: '', remote: {} };
 
 // 封面抓取进度只属于「后台进程」页：停留在该页时才轮询，离开立刻停，不是常驻定时任务
@@ -2421,6 +2440,7 @@ async function loadWatchlist() {
     watchlistState.downloaded = num(data.downloaded);
     watchlistState.pending = num(data.pending);
     watchlistState.matched = num(data.matched);
+    if (!watchlistState.keyword) watchlistCache = { data, at: Date.now() };
     renderWatchlistRows();
   } catch (err) {
     const box = document.getElementById('wlDownloaded');
@@ -2457,6 +2477,15 @@ async function renderWatchlist() {
         <div class="wl-scroll list" id="wlPending"></div></div>
     </div>
   </div>`);
+  // 先画上次全量数据，再后台刷新：重复进入追剧列表不再等 IPC。
+  if (!watchlistState.keyword && watchlistCache.data) {
+    const data = watchlistCache.data;
+    watchlistState.items = data.items || [];
+    watchlistState.downloaded = num(data.downloaded);
+    watchlistState.pending = num(data.pending);
+    watchlistState.matched = num(data.matched);
+    renderWatchlistRows();
+  }
   await loadWatchlist();
 }
 

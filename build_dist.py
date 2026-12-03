@@ -155,6 +155,9 @@ def stage_app(exe: Path) -> Path:
     covers = ROOT / "assets" / "covers"
     if covers.is_dir():
         copy_tree(covers, STAGE / "assets" / "covers")
+    brand = ROOT / "assets" / "brand"
+    if brand.is_dir():
+        copy_tree(brand, STAGE / "assets" / "brand")
     stage_docs(STAGE)
     for name in ("README.md", "CHANGELOG.md"):
         shutil.copy2(ROOT / name, STAGE / name)

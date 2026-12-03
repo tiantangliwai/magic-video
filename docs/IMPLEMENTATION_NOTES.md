@@ -39,7 +39,7 @@
 
 ## 4. 封面与搜索（细节）
 
-- 封面存储 `<数据目录>/covers/` 标题哈希；`cover_data_uris()` 转 data URI。两层缓存：后端 `_COVER_URI_CACHE` 按 `mtime_ns+size` 失效，前端 `coverUriCache`+`coverUris()` 只请求缺失；禁止各视图各写 `call('cover_data_uris')`。封面墙两段式渲染，`renderLibrary` 先骨架 + 目录 8s 缓存。
+- 封面存储 `<数据目录>/covers/` 标题哈希；`cover_data_uris()` 返回 `mv://localhost/__cover/<文件名>?v=<mtime-size>` 本地协议短 URL（Rust `main.rs::serve_cover` 从数据目录/资产目录读原图，按魔数给 MIME；浏览器并行解码）。前端 `coverUriCache` 只请求缺失；禁止各视图各写 `call('cover_data_uris')`，禁止回退 base64。封面墙两段式渲染，`renderLibrary` 先骨架 + 目录 8s 缓存；看过的列表先画表格、封面/标注异步补画，追剧列表用 `watchlistCache` 二次进入秒开。
 - 抓取 `covers.py`：AGE `agedm.io/search?query=` / Seeduck `seeduck.cc/s/<kw>/` 实测 200。三条硬约束：① 只取 `data-original`（百度代理 `src=` 解 `cdn.aqdstatic.com:966`），`src` 是共用占位图；② `_blocks()` 用 finditer+末尾兜底不丢最后块；③ `exact_pick()`→`strict_pick()`(0.90+季/续作后缀)，禁止 0.62 模糊凑数。Seeduck 用 `<h2>` 短标题。真实网络 5/5 命中。
 - 人工封面：`coverDialog()` 支持 Ctrl+V/本地文件/网址；`validate_image_bytes()` 魔数+512B~3MB；`source='manual'` 优先，`is_manual()` 按缓存文件名哈希；`force=True` 也不覆盖；`clear_cover()` 唯一撤销。
 - 网页搜索 `websearch.py`：`search()` 并行抓 AGE + Seeduck，解析复用封面那套硬约束（只认 `data-original`、Seeduck `<h2>`），合并后带 `source` 标记，单站失败降级不影响另一站，45s 缓存 + 8s 预算。不做内嵌浏览器，点开走 `Api.open_url()`（只放行 http/https，`webbrowser.open` 不拼 shell）。前端 nav/VIEW_META/RENDERERS 加 `websearch`（SVG 13 个）。实测「葬送的芙莉莲」4 条 /「进击的巨人」19 条。
@@ -70,13 +70,15 @@
 | `get_continue_watching` | 528ms / 58ms | 75ms / 73ms | 启动预热剧集树；不再由首页首次构建触发 |
 | `get_media_files_page` | 238ms | 83ms | 版本索引只查当前页标题；黑名单隐藏 id 缓存键改为稳定值（HashMap Debug 随机序曾导致每轮 miss） |
 | `get_poster_wall` | 372ms / 31ms | 51ms / 51ms | 启动预热，首屏即命中缓存 |
-| `cover_data_uris ×40` | 640ms / 61ms | 659ms / 48ms | 首次生成缩略图仍慢，但启动后台预热 + 进程内 URI 缓存；前端分批绘画不受阻 |
+| `cover_data_uris ×40` | 640ms / 61ms | 41ms / 40ms | 改走本地协议短 URL：40 张响应从 ~2MB base64 降到 ~4.8KB，图片由 WebView2 并行解码；不再在 Rust 里逐张缩图/编码 |
 | `watched_folders` | 196ms | 52ms | 目录匹配结果按指纹缓存；`media_haystacks` 黑名单精筛从 SQL 移到 Rust |
 | `get_watchlist` | 307ms | 52ms | 同上 + 启动预热 |
 | `dictionary_status` | 74ms | 51ms | 4 个 COUNT 合并成一次查询；内置词条数用 `OnceLock` |
 | `process_status` | 65ms | 23ms | 十几个 settings key 一次批量读 |
 
-约束：指纹必须包含 `watchlist` 的下载状态 / 顺序 / 更新时间和 `directories` 路径，否则追剧列表改动后缓存不失效；但**不能**包含 `watch_progress`，否则守护每 3 秒写进度会击穿所有缓存。缩略图 URI 缓存 key 带封面文件 `mtime_ns+size`，换图自动失效。
+约束：指纹必须包含 `watchlist` 的下载状态 / 顺序 / 更新时间和 `directories` 路径，否则追剧列表改动后缓存不失效；但**不能**包含 `watch_progress`，否则守护每 3 秒写进度会击穿所有缓存。封面展示 URL 的 `?v=` 带文件 `mtime_ns+size`，换图自动失效；`thumb_data_uri` 仅保留给旧 data URI 入参，不再出现在展示链路。
+
+页面端到端还有两处曾被「接口毫秒级」掩盖：看过的列表原先等 `sync_watched_auto` + 封面 + `get_work_meta` 才首屏，追剧列表每次重拉全量。现在看过的列表先出骨架与表格、封面/标注异步补画（表格模式不取封面），追剧列表用 `watchlistCache` 二次进入秒开；`tests/test_ui_open_perf.py` 静态守护。用户 2026-12-03 实测慢时，窗口进程还是 22:17 启动的旧 debug 二进制，而修复版 exe 22:45 才生成——**必须重启窗口才生效**。
 
 ## 7. 测试与版本（细节）
 

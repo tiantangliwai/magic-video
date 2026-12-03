@@ -26,6 +26,8 @@
     <Package InstallerVersion="200" Compressed="yes"
              InstallScope="perUser" InstallPrivileges="limited"
              Description="Local playback history and resume tool" />
+    <Icon Id="AppIconIco" SourceFile="$(var.SourceDir)assets\brand\app-icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIconIco" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Magic Video is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
@@ -57,7 +59,8 @@
                   Name="Magic Video"
                   Description="Local playback history and resume"
                   Target="[APPFOLDER]magic-video.exe"
-                  WorkingDirectory="APPFOLDER" />
+                  WorkingDirectory="APPFOLDER"
+                  Icon="AppIconIco" />
         <RemoveFolder Id="RemoveAPPMENUFOLDER" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\Magic Video" Name="installed"
                        Type="integer" Value="1" KeyPath="yes" />

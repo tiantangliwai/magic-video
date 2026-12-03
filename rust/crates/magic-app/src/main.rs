@@ -37,6 +37,14 @@ use wry::{
     WebViewBuilder,
 };
 
+fn app_window_icon() -> Option<tao::window::Icon> {
+    // 随源码编译进二进制，打包版不依赖外部文件也能显示窗口 / 任务栏图标。
+    let bytes = include_bytes!("../../../../assets/brand/app-icon.png");
+    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = image.dimensions();
+    tao::window::Icon::from_rgba(image.into_raw(), w, h).ok()
+}
+
 /// IPC handler → 主循环的事件：需要在持有 webview 的线程里 eval JS。
 enum UserEvent {
     EvalScript(String),
@@ -106,6 +114,8 @@ fn main() -> wry::Result<()> {
     let is_dark = magic_native::theme::is_dark(Some(&theme));
     DARK_THEME.store(is_dark, Ordering::Relaxed);
     let web_dir = Arc::new(layout.web_dir());
+    let cover_dir = Arc::new(layout.data_dir.join("covers"));
+    let asset_cover_dir = Arc::new(layout.resource_dir.join("assets").join("covers"));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -114,6 +124,7 @@ fn main() -> wry::Result<()> {
     // 覆盖，不再把标题栏刷回白色（等价于 Python 版 hook is_dark_theme 的效果）。
     let window = WindowBuilder::new()
         .with_title("Magic Video")
+        .with_window_icon(app_window_icon())
         .with_inner_size(tao::dpi::LogicalSize::new(1180.0, 780.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(960.0, 620.0))
         .with_theme(Some(if is_dark { tao::window::Theme::Dark } else { tao::window::Theme::Light }))
@@ -135,11 +146,17 @@ fn main() -> wry::Result<()> {
         })));
     let init_script = bridge::init_script().to_string();
     let wdir = Arc::clone(&web_dir);
+    let cdir = Arc::clone(&cover_dir);
+    let adir = Arc::clone(&asset_cover_dir);
 
     let mut builder = WebViewBuilder::new()
         .with_initialization_script(init_script)
         .with_custom_protocol("mv".into(), move |_id, request| {
-            serve_web(&wdir, request)
+            if request.uri().path().starts_with("/__cover/") {
+                serve_cover(&cdir, &adir, request)
+            } else {
+                serve_web(&wdir, request)
+            }
         })
         .with_url(format!("mv://localhost/index.html?theme={}", theme))
         .with_ipc_handler({
@@ -208,6 +225,60 @@ fn serve_web(web_dir: &Path, request: Request<Vec<u8>>) -> Response<Cow<'static,
         .unwrap()
 }
 
+fn url_unescape(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn cover_bytes_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) { "image/jpeg" }
+    else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) { "image/png" }
+    else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") { "image/gif" }
+    else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" { "image/webp" }
+    else if bytes.starts_with(b"BM") { "image/bmp" }
+    else { "application/octet-stream" }
+}
+
+/// 封面本地协议：只接受 `mv://localhost/__cover/<文件名>`，从数据目录或随包资产读取。
+/// 查询串的 `v=` 只是浏览器缓存指纹，不参与路径解析。
+fn serve_cover(cover_dir: &Path, assets_dir: &Path, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let raw = request.uri().path().trim_start_matches('/').strip_prefix("__cover/").unwrap_or("");
+    let name = url_unescape(raw).unwrap_or_default();
+    let file = if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        None
+    } else {
+        safe_join(cover_dir, &name)
+            .filter(|p| p.is_file())
+            .or_else(|| safe_join(assets_dir, &name).filter(|p| p.is_file()))
+    };
+    let (mime, body, status) = match file.and_then(|p| std::fs::read(&p).ok()) {
+        Some(bytes) if !bytes.is_empty() => (cover_bytes_mime(&bytes).to_string(), bytes, 200),
+        _ => (
+            "text/plain; charset=utf-8".to_string(),
+            format!("404 Cover Not Found: {name}").into_bytes(),
+            404,
+        ),
+    };
+    Response::builder()
+        .header(wry::http::header::CONTENT_TYPE, mime)
+        .header(wry::http::header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .status(status)
+        .body(Cow::Owned(body))
+        .unwrap()
+}
+
 fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
     let mut out = base.to_path_buf();
     for part in Path::new(rel).components() {
@@ -230,6 +301,7 @@ fn mime_for(path: &str) -> String {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
+        "webp" => "image/webp",
         "svg" => "image/svg+xml",
         "ico" => "image/x-icon",
         "woff" | "woff2" => "font/woff2",
@@ -414,4 +486,43 @@ fn ctrlc_handler<F: Fn() + Send + 'static>(_f: F) -> Result<(), ()> {
 fn run_remote_entry() -> wry::Result<()> {
     eprintln!("[magic-video] --remote-server: 远程服务迁移中（任务 56），当前空转退出");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    #[test]
+    fn cover_protocol_serves_local_image() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("magic-cover-route-{stamp}"));
+        let cover_dir = root.join("covers");
+        let asset_dir = root.join("assets");
+        std::fs::create_dir_all(&cover_dir).unwrap();
+        std::fs::create_dir_all(&asset_dir).unwrap();
+        let bytes = vec![0xff, 0xd8, 0xff, 0x00, 0x01];
+        std::fs::write(cover_dir.join("abc.jpg"), &bytes).unwrap();
+        let req = Request::builder()
+            .uri("mv://localhost/__cover/abc.jpg?v=123")
+            .body(Vec::new())
+            .unwrap();
+        let resp = serve_cover(&cover_dir, &asset_dir, req);
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(resp.headers().get(wry::http::header::CONTENT_TYPE).unwrap(), "image/jpeg");
+        assert_eq!(resp.headers().get(wry::http::header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable");
+        assert_eq!(resp.body().to_vec(), bytes);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cover_protocol_rejects_traversal() {
+        let req = Request::builder()
+            .uri("mv://localhost/__cover/%2E%2E%2Fsecret.jpg")
+            .body(Vec::new())
+            .unwrap();
+        let resp = serve_cover(Path::new("."), Path::new("."), req);
+        assert_eq!(resp.status().as_u16(), 404);
+    }
 }
