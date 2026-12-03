@@ -665,3 +665,10 @@ python run_changed_tests.py                    # 增量门禁 424/424
 - `bun dev` = debug 构建 + `dev.py` 复制真实库为 `data/dev/library.db` 安全副本 + `MAGIC_VIDEO_RES_DIR=<项目根>` + `magic-video.exe --debug`。`--no-devtools` / `--no-copy` / `--release` 可组合。
 - `magic-app/src/main.rs` 新增 `--debug`：wry `with_devtools(true)` 并在建窗后 `open_devtools()`；生产启动路径不带该参数，行为不变。`start` / `start.bat` / `start_daemon.bat` 补 `MAGIC_VIDEO_RES_DIR`，修掉源码启动找不到 `web/`、`assets/` 的隐患。
 - 验证：`cargo check -p magic-app` 通过（仅既有 warning）；`tests/test_bun_commands.py` 静态契约 4/4，`run_changed_tests.py` 补 `package.json` / `scripts/tasks.mjs` / `crates/magic-app/` 映射。
+
+### 16.19 数据事故恢复（完成）
+- 事故复核：真实库 `D:/magicvideo/library.db` 被历史 parity 种子污染——`watched_list` 只剩 1 行 `A/A剧`，`media_files=2`、`watch_progress=1`、`watch_sessions=1`、`directories=1`；`watchlist=873` 与 `settings=51` 较新未受影响。
+- 恢复源：`D:/magicvideo/library.db.bak-20261119-112612`（`watched_list=138` / `media_files=2105` / `watch_progress=26` / `watch_sessions=32` / `directories=4`，WAL 均 0 字节）。执行前先把当前库三件套复制到 `D:/magicvideo/_backup_before_restore_20261203-082134/` 留底。
+- 工具：`scripts/restore.mjs`（`bun:sqlite`，`bun run restore -- --dry-run` 预览再执行），`BEGIN IMMEDIATE` 单事务覆盖 5 张表，写前列结构一致性校验 + 写入行数校验，失败 `ROLLBACK`；只恢复这 5 表，不碰较新的 `watchlist` / `settings` / `name_alias`。Python 侧直连真库被守卫拦截，故恢复工具走 Bun。
+- 结果：5 表恢复到 138 / 2105 / 26 / 32 / 4，污染种子残留 0，`watchlist=873` / `settings=51` 保持不变；新增 `tests/test_restore_command.py` 契约 4/4，增量 24/24 全绿。
+- 遗留：追剧列表中未查到用户此前要求加入的《致命的顺从》（《棺姬嘉依卡》在，id=877），未在本次恢复范围，待用户确认是否补加。

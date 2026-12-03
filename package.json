@@ -14,6 +14,7 @@
     "test": "bun scripts/tasks.mjs test",
     "test:list": "bun scripts/tasks.mjs test --list",
     "check": "bun scripts/tasks.mjs check",
-    "selftest": "bun scripts/tasks.mjs selftest"
+    "selftest": "bun scripts/tasks.mjs selftest",
+    "restore": "bun scripts/restore.mjs"
   }
 }

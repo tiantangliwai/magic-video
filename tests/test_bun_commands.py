@@ -18,11 +18,12 @@ class BunCommandTests(unittest.TestCase):
         scripts = data.get("scripts", {})
         expected = {
             "dev", "start", "daemon", "build", "build:debug", "package",
-            "package:zip", "test", "test:list", "check", "selftest",
+            "package:zip", "test", "test:list", "check", "selftest", "restore",
         }
         self.assertTrue(expected.issubset(scripts), f"缺少脚本：{sorted(expected - set(scripts))}")
         for name, command in scripts.items():
-            self.assertIn("scripts/tasks.mjs", command, f"{name} 未走统一入口")
+            entry = "scripts/restore.mjs" if name == "restore" else "scripts/tasks.mjs"
+            self.assertIn(entry, command, f"{name} 未走统一入口")
 
     def test_tasks_script_wires_dev_and_package(self):
         text = (ROOT / "scripts" / "tasks.mjs").read_text(encoding="utf-8")

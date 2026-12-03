@@ -109,6 +109,7 @@ IMPACT: dict[str, tuple[str, ...]] = {
     "rust/parity/run_api_sync_parity.py": ("tests.test_parity_guard",),
     "package.json": ("tests.test_bun_commands",),
     "scripts/tasks.mjs": ("tests.test_bun_commands",),
+    "scripts/restore.mjs": ("tests.test_restore_command",),
 }
 
 # 前端是共用文件：只跑持有「界面静态契约」的模块，不扩散到全部 28 个模块。

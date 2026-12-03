@@ -28,6 +28,7 @@
 | `bun run test` | `python run_changed_tests.py` | 日常增量门禁，可追加 `--list` / `--module tests.test_x` |
 | `bun run check` | `compileall` + `node --check web/app.js` | 语法门禁 |
 | `bun run selftest` | `magic-video.exe --selftest` | 构建产物自检 |
+| `bun run restore -- --dry-run` / `bun run restore` | `bun:sqlite` 事务 | 从 11/19 备份恢复被 parity 污染的 5 张业务表；先预览再写，保留较新的 watchlist/settings |
 
 > Bun 只是**命令入口**，底层继续复用既有构建/测试脚本；生产产物仍是零 Python 运行时的 Rust exe，不随包分发 Bun 或 Python。
 

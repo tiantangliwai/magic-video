@@ -172,6 +172,8 @@ function help() {
   bun run test                 增量单测（可追加 --list / --module tests.test_x）
   bun run check                compileall + node --check
   bun run selftest             对构建产物跑 --selftest
+  bun run restore -- --dry-run 预览从 11/19 备份恢复被污染的业务表（不写库）
+  bun run restore              事务恢复 watched_list / media_files / 进度 / 会话 / 目录
 
 说明：dev 会自动复制真实库成 data/dev/library.db，只调试副本、不写真实记录。`);
 }
@@ -190,6 +192,7 @@ if (!command || command === "--help" || command === "-h" || command === "help") 
     test,
     check,
     selftest,
+    restore: () => run(process.execPath, ["scripts/restore.mjs", ...args]),
   };
   const action = actions[command];
   if (!action) fail(`未知命令：${command}（用 bun run --help 查看）`);
