@@ -690,3 +690,19 @@ PostMessageW(hwnd, WM_USER=0x0400, POT_SEND_VIRTUAL_KEY=0x5010, vk)   // 对
 **顺带修复换集窗口查找**：第 21 节实装的 `embed_play` 等窗口时仍用 `win::find_window(0)`。换集时当前 PotPlayer 已被 `/current` 复用成内嵌子窗口，`FindWindowW` 只查顶层 → 找不到 → 每次换集都等满 4s 超时、降级为独立窗口，画面看似没切换。改为 `self.pot_hwnd()`（带 embed 缓存 hwnd 回退），对齐 Python `embedded_player._wait_pot_window()` 用的 `potplayer.find_window()`。测试同步断言 `embed_play` 内不得再出现 `find_window(0)`。
 
 **教训**：「静态契约测试全绿」不等于「真机行为正确」。涉及 Win32 消息投递的修复，必须把消息参数（msg / wParam / lParam）抽成纯函数并用单测逐值断言，否则参数错位这类 bug 会一路绿灯。门禁：增量 47/47、Rust workspace 全 crate 0 失败（magic-native 新增 1 例）。未打包、未升版本——需重出安装包用户才能真机验证。
+
+## 23. 上一集/下一集换集无效的真因：play_file 数字 id 被读成空路径（2026-12-04 深夜）
+
+用户发来截图：框出「上一集 / 下一集 / 倍速 / 全屏」四个控制条按钮，右上角显示当前是**独立窗口**模式，正在播放《双星之阴阳师》35 集。这条截图把方向钉死——他指的是控制条按钮，且处于独立窗口模式（不是内嵌）。
+
+**又一个确定性 bug**：Python 侧 `play_file(file_id:int, from_start)` 与 `play_external(path:str)` 是两个方法。Rust 迁移时 dispatch 合并成 `"play_file" | "play_external" => self.play_file(args)`，但函数体按 `play_external` 的路径语义写：
+```rust
+let path = args.first().and_then(|v| v.as_str()).unwrap_or("");
+```
+前端 `playSmart('id', file_id, fromStart)`（换集链：`playerAdjacent` → `playSmart('id', r.file_id, true)`）在独立窗口模式下发的是 `call('play_file', 数字, bool)`。shim `JSON.stringify({args})` 原样透传，bridge 纯 JSON 反序列化 → Rust 收到 `Value::Number`。`as_str()` 对数字返回 None → path 变空串 → `Path::new("").exists()` 为 false → 报「视频文件不存在」，**换集按钮看着没效果**。倍速/全屏是第 22 节的 post_key 参数错位；上一集/下一集是这里的参数类型错配——四个按钮其实有两个独立真因。
+
+**为何初次播放能成功**：截图里 35 集在播，说明初次播放走的是 `play_external`（全盘快搜传路径）或内嵌 `play_embedded`（它一开始就用 `play_target(file_id)` 正确解析），只有独立窗口模式下点换集才踩中 `play_file` 坏分支。
+
+**修复**：`api.rs` 抽出纯函数 `play_arg_kind(args) -> PlayArg`（`Id(file_id, from_start)` / `Path(path, position_ms)` / `Invalid`），`play_file` 按类型分派：数字走 `self.play_target(file_id, from_start)` 解析真实路径+断点，字符串仍按路径语义。新增 Rust 单测 `play_arg_kind_distinguishes_id_from_path` 逐值断言分派结果（数字→Id、字符串→Path），`tests/test_player_controls_rust.py` 加 `test_play_file_dispatches_numeric_id_not_as_str` 守 play_file 不能再直接 `as_str()`。
+
+**教训延续第 22 节**：又是「参数类型/顺序」这类静态可读、字符串契约抓不住的 bug。凡涉及跨桥参数，必须抽纯函数逐值单测。门禁：增量 38/38、Rust workspace 全 crate 0 失败（magic-app 36 passed）。未打包、未升版本——三个修复（post_key 参数、embed_play 句柄、play_file 分派）都需重出安装包用户才能真机验证。

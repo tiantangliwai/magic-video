@@ -95,6 +95,33 @@ class PlayerControlsRustTests(unittest.TestCase):
         self.assertIn("read_status(cached)", ff)
         self.assertIn("find_window(cached)", ff)
 
+    def test_play_file_dispatches_numeric_id_not_as_str(self):
+        """独立窗口模式下上一集/下一集换集无效的真因。
+
+        前端 playSmart('id', file_id, fromStart) → call('play_file', 数字, bool)；
+        Python 侧 play_file(file_id:int, from_start) 会先解析成路径。Rust 迁移时把
+        play_file/play_external 合并，函数体却只读 as_str()——数字进来变空路径，
+        报「视频文件不存在」，换集按钮看着没效果。修复：首参按类型分派，数字走
+        play_target 解析；分派逻辑抽成纯函数 play_arg_kind 由 Rust 单测逐值断言。
+        """
+        src = api_src()
+        # 分派纯函数必须存在，且数字分支判成 Id、字符串分支判成 Path。
+        self.assertIn("enum PlayArg", src)
+        self.assertIn("fn play_arg_kind(args: &[Value]) -> PlayArg", src)
+        kind = src[src.find("fn play_arg_kind"):]
+        kind = kind[:kind.find("#[cfg(test)]")]
+        self.assertIn("Some(Value::Number(n))", kind)
+        self.assertIn("PlayArg::Id", kind)
+        self.assertIn("Some(Value::String(s))", kind)
+        self.assertIn("PlayArg::Path", kind)
+        # play_file 必须调用分派，不能再直接 as_str() 读首参。
+        pf = src[src.find("fn play_file(&self"):]
+        pf = pf[:pf.find("fn bluetooth_probe")]
+        self.assertIn("play_arg_kind(args)", pf)
+        self.assertIn("PlayArg::Id(file_id, from_start)", pf)
+        self.assertIn("self.play_target(file_id, from_start)", pf)
+        self.assertNotIn("args.first().and_then(|v| v.as_str())", pf)
+
     def test_post_key_uses_parametrized_message_builder(self):
         """post_key 必须用可单测的 virtual_key_post_args，不能再内联写死消息参数。
 

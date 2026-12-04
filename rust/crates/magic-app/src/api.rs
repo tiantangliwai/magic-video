@@ -539,18 +539,31 @@ impl Api {
     }
 
     /// 起播：拼参数 → Popen → 挂蓝牙结果。这里用 std::process::Command 替代 subprocess.Popen。
+    ///
+    /// 首参有两种形态，必须按类型区分（Python 侧本是两个方法）：
+    /// - 数字 file_id：`playSmart('id', ...)` 与上一集/下一集换集走这条，须经
+    ///   `play_target` 解析成真实路径 + 断点位置。旧实现只读 `as_str()`，数字
+    ///   进来变空路径 → 「视频文件不存在」→ 换集按钮看着没效果。
+    /// - 字符串路径：`play_external`（全盘快搜等）直接用路径，固定从头播。
     fn play_file(&self, args: &[Value]) -> (bool, Value) {
         use magic_native::potplayer as pot;
-        let path = args.first().and_then(|v| v.as_str()).unwrap_or("");
-        let position_ms = args.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
+        // 分派必须先判首参类型：数字是 file_id（换集链），字符串是路径（play_external）。
+        let (path, position_ms) = match play_arg_kind(args) {
+            PlayArg::Id(file_id, from_start) => match self.play_target(file_id, from_start) {
+                Ok((p, pos, _title)) => (p, pos),
+                Err(e) => return (false, e),
+            },
+            PlayArg::Path(s, pos) => (s, pos),
+            PlayArg::Invalid => (String::new(), 0),
+        };
         let exe = self.potplayer_exe();
         if !std::path::Path::new(&exe).exists() {
             return (false, json!({"ok": false, "error": format!("找不到 PotPlayer：{}", exe)}));
         }
-        if !std::path::Path::new(path).exists() {
+        if !std::path::Path::new(&path).exists() {
             return (false, json!({"ok": false, "error": format!("视频文件不存在：{}", path)}));
         }
-        let argv = pot::play_args(&exe, path, position_ms, true);
+        let argv = pot::play_args(&exe, &path, position_ms, true);
         let mut cmd = std::process::Command::new(&argv[0]);
         cmd.args(&argv[1..]);
         match cmd.spawn() {
@@ -860,9 +873,54 @@ impl Api {
     pub fn data_dir(&self) -> &PathBuf { &self.data_dir }
 }
 
+/// play_file 首参的形态。数字=库内 file_id（换集链），字符串=外部路径（全盘快搜）。
+/// 抽成纯函数是为了让它可被单测逐值断言——否则「数字被 as_str 读成空路径」
+/// 这类 bug 会一路绿灯（参见 docs/IMPLEMENTATION_NOTES.md 第 22 节教训）。
+#[derive(Debug, PartialEq)]
+enum PlayArg {
+    Id(i64, bool),       // (file_id, from_start)
+    Path(String, i64),   // (path, position_ms)
+    Invalid,
+}
+
+fn play_arg_kind(args: &[Value]) -> PlayArg {
+    match args.first() {
+        Some(Value::Number(n)) => {
+            let id = n.as_i64().unwrap_or(0);
+            let from_start = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+            PlayArg::Id(id, from_start)
+        }
+        Some(Value::String(s)) => {
+            let pos = args.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
+            PlayArg::Path(s.clone(), pos)
+        }
+        _ => PlayArg::Invalid,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_arg_kind_distinguishes_id_from_path() {
+        // 上一集/下一集换集链：playSmart('id', file_id, fromStart) → call('play_file', 数字, bool)
+        // 必须判成 Id，绝不能被 as_str() 读成空路径（那会报「视频文件不存在」、换集无效）。
+        assert_eq!(
+            play_arg_kind(&[json!(338), json!(true)]),
+            PlayArg::Id(338, true)
+        );
+        assert_eq!(
+            play_arg_kind(&[json!(339), json!(false)]),
+            PlayArg::Id(339, false)
+        );
+        // 字符串形态：全盘快搜 play_external(path)，仍是路径语义。
+        assert_eq!(
+            play_arg_kind(&[Value::String("E:\\x\\a.mkv".into())]),
+            PlayArg::Path("E:\\x\\a.mkv".into(), 0)
+        );
+        assert_eq!(play_arg_kind(&[]), PlayArg::Invalid);
+    }
 
     #[test]
     fn dispatch_known_and_unknown() {
