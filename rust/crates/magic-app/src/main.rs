@@ -26,7 +26,7 @@ mod perf_probe;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use api::Api;
 use config::Layout;
@@ -57,6 +57,28 @@ enum UserEvent {
 
 /// 软件主题态（对应 theme_native._DARK）：建窗前置位，供 API/标题栏读取。
 static DARK_THEME: AtomicBool = AtomicBool::new(false);
+static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// release 是 GUI 子系统，stderr 无处可见；启动/渲染失败必须落盘，否则只能看到白屏。
+fn startup_log(msg: &str) {
+    let Some(dir) = LOG_DIR.get() else { return };
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("app.log"))
+    {
+        use std::io::Write;
+        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
+fn install_startup_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        startup_log(&format!("PANIC: {info}"));
+    }));
+}
 
 fn main() -> wry::Result<()> {
     // 子命令分支（对应 run.py:56-70）：自检先行；守护/远程服务稍后迁（任务 55/56）。
@@ -98,6 +120,15 @@ fn main() -> wry::Result<()> {
     let mut layout = Layout::resolve(true, &exe_dir, &data_override, portable);
     layout.resource_dir = resource_dir;
     let layout = Arc::new(layout);
+    let _ = LOG_DIR.set(layout.data_dir.clone());
+    install_startup_panic_hook();
+    startup_log(&format!(
+        "启动：exe={} res={} data={} web={}",
+        exe_dir.display(),
+        layout.resource_dir.display(),
+        layout.data_dir.display(),
+        layout.web_dir().display()
+    ));
     // 主题来源优先级：环境变量（调试强制）> 数据库 settings.theme（用户保存）> light。
     // 关键：必须读数据库，否则用户选了 dark 重启后首屏 URL 和原生标题栏仍是浅色，
     // 前端 applyTheme 只改网页、改不了原生标题栏，就会出现「网页黑、表头白」。
@@ -195,7 +226,14 @@ fn main() -> wry::Result<()> {
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
-    let webview = builder.build(&window)?;
+    startup_log(&format!("创建 WebView2：url={}", server.base_url));
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
+    let webview = builder.build(&window).map_err(|e| {
+        startup_log(&format!("WebView2 创建失败：{e}"));
+        e
+    })?;
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
+    startup_log("WebView2 创建成功，进入事件循环");
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios", target_os = "android"))]
     if debug {
         webview.open_devtools();
