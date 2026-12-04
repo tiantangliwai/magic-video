@@ -1,11 +1,39 @@
-# 自测与单元测试报告 · v0.1.11
+# 自测与单元测试报告 · v0.1.12
 
-> 最新门禁：2026-12-04（v0.1.11 打包门禁）；环境：Windows 10 专业版 / Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157。
+> 最新门禁：2026-12-04（v0.1.12 打包门禁）；环境：Windows 10 专业版 / Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157。
 > 本报告只记录**实际跑过的命令与真实输出**，未实测的能力不会写成「通过」。
 
 ---
 
-## 0.0 v0.1.11 发版门禁（2026-12-04）
+## 0.0 v0.1.12 发版门禁（2026-12-04）
+
+修复「看过的列表改名」报错后重出安装包，把 `update_watched` 的 Rust 实现带进 MSI。触发条件：用户明确要求「重新打包一次，装到 MSI 包里」（发版白名单②）。
+
+| 门禁项 | 命令 | 实测结果 |
+|---|---|---|
+| Python 语法 | `python -m compileall -q app tests cli.py build_dist.py dev.py run_tests.py run_changed_tests.py` | 通过 |
+| 前端语法 | `node --check web/app.js` | 通过 |
+| 版本一致性 | `python -m unittest tests.test_docs.VersionConsistencyTests -v` | 16/16 通过 |
+| Python 全量 | `python run_tests.py` | **1433 / 1433 全绿**（0 失败 / 0 错误 / 0 跳过，183.19s） |
+| Rust 全量 workspace | `cargo test --workspace --manifest-path rust/Cargo.toml --quiet` | 退出码 0，全 crate 0 失败（magic-app 35 passed / 2 ignored） |
+| 打包链验收 | `python build_dist.py` + `magic-video.exe --selftest` | 见下方产物清单 |
+
+增量门禁先行：32/32 全绿（含新增 `tests/test_api_surface_audit.py`）。
+
+发版期踩坑：`Cargo.lock` 全局替换版本时把第三方 crate `winapi-util` 从 0.1.11 误改成 0.1.12，tuna 镜像无该版本导致 `cargo test` 选版失败；按 package 段精确回退第三方版本、只保留 workspace crate 改版本号后全绿。**后续升版只改 `magic-*` 自身的 lock 段，禁止对 lock 文件做裸字符串全局替换。**
+
+产物清单：
+
+| 文件 | 大小 | SHA-256 前 16 位 |
+|---|---|---|
+| `dist/MagicVideo-0.1.12-win64-portable.zip` | 11.8 MB（12,392,862 B） | `852e99c92cf1ef8b` |
+| `dist/MagicVideo-0.1.12-win64.msi` | 11.4 MB（11,964,416 B） | `b62128d05d4bf103` |
+
+自检：`magic-video.exe --selftest` 返回 `ok=True version=0.1.12 backend=rust`；release exe 的 PE `Subsystem=2`（GUI），确认守护仍不弹控制台。正库只读核对：`watched_list=140` / `media_files=2105` / `watchlist=874` / `watch_progress=85` / `watch_sessions=32`，业务数据未动。
+
+---
+
+## 0.1 v0.1.11 发版门禁（2026-12-04）
 
 修复安装版 daemon 控制台黑框后重出安装包。触发条件：用户明确要求「重新出安装包」（发版白名单②）。
 

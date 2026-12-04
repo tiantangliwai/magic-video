@@ -5,6 +5,24 @@
 
 ---
 
+## [0.1.12] - 2026-12-04
+
+**主题：修复「看过的列表改名」报错，并对前端调用面做全量审计。** 把 0.1.11 安装包里缺失的 Rust 方法一次性补齐进新包。
+
+### Fixed
+
+- **看过的列表改名不再报「未实现的方法 update_watched」**：`update_watched` 此前只在 bridge 白名单登记，Rust dispatch 没有实现。现在 `write_api.rs` 补齐写入 `watched_list` 的 `title` / `title_cn` / `match_by`，把用户中文名写进 `name_alias(source='user')`，发布组/压制参数串按空处理不进词典；封面键经 `subjects.title_cn` 迁移（封面文件与 `cover_local` 不动）；同季 `media_files` 按改名前的 `title_cn`/`title` + 折算季号定位传播，写回 `match_by='user'`（命中 >300 放弃）。
+
+### Added
+
+- **API 调用面全量审计**：新增 `tests/test_api_surface_audit.py`，把 `web/app.js` 所有 `call('xxx')` 与 Rust 实现面求差集，冻结已知缺口清单 `KNOWN_MISSING`，修好一个必须从清单删除一个，防止再次漂移。本轮已修 `update_watched`，剩余 23 项（改名/扫描/导入匹配、字幕、导出清理、Obsidian、封面/面板/播放器）已明确列入清单。
+
+### Tests
+
+- 新增 Rust 单测 `update_watched_renames_and_propagates_to_same_season`；增量 32/32 全绿；`cargo test -p magic-app` 35 passed / 2 ignored。发版全量 Python 1433/1433、Rust workspace 全 crate 0 失败；重新生成 ZIP 与 MSI（`--selftest` 返回 `ok=True version=0.1.12 backend=rust`）。
+
+---
+
 ## [0.1.11] - 2026-12-04
 
 **主题：修掉安装版守护进程弹出的命令行黑框。** 守护功能不变，只把后台进程从控制台子系统里摘出来。

@@ -1,7 +1,7 @@
 # Magic Video · 本地播放历史与断点续播工具
 
 > 一个只跑在你自己电脑上的追番/看剧记录工具。**外观是独立软件窗口，数据全部留在本机。**
-> 当前版本：**v0.1.11**（语义化版本，唯一真源为 `app/__init__.py` 的 `__version__`）
+> 当前版本：**v0.1.12**（语义化版本，唯一真源为 `app/__init__.py` 的 `__version__`）
 
 [![Python](https://img.shields.io/badge/Python-3.13-blue)]() [![Platform](https://img.shields.io/badge/Windows-10%2F11-blue)]() [![DB](https://img.shields.io/badge/SQLite-WAL-lightgrey)]()
 
@@ -475,6 +475,7 @@ python run_tests.py
 | v0.1.9 | 33 次源码迭代集中发布：剧集墙 / 媒体库 / 设置 / 扫描 / 导入全面改成纯查看·编辑模式与独立可移动窗口，看过的列表补齐改名·评分·设定封面（含「本地暂无文件」合成卡），封面 key 错配 / 整墙重载 / 深色标题栏刷白等一批体验修复，Obsidian 封面积累节点 + 后台手动重新积累卡片，总览·继续观看补作品名；用例 951 → 全量实测，重新生成 ZIP 与 MSI |
 | v0.1.10 | Rust 全量零 Python 化后的首个安装包：封面改走进程内本地 HTTP 回环服务（短 URL 同源并行加载，彻底根治破图/碎图与 IPC 阻塞），标题清洗清除发布组串（DTS/CHD/HD1080P/CHS/BT世界网），封面归一化忽略标点修好 AURA 匹配；启动 4 项冷聚合改后台三路并行预热，窗口可见从 7.4s 降到 ~1s；新增应用图标、标准测试库隔离与页面性能静态契约；重新生成 ZIP 与 MSI |
 | v0.1.11 | 修复安装版守护进程弹出的命令行黑框：release 版走 GUI 子系统、daemon 日志改落 `<data>\logs\daemon.log`、spawn 加 `CREATE_NO_WINDOW` 双保险；重新生成 ZIP 与 MSI |
+| v0.1.12 | 修复「看过的列表」改名报「未实现的方法 `update_watched`」：Rust dispatch 补齐 `watched_list` / `name_alias` 写入、封面键迁移与同季 `media_files` 改名传播；新增 API 调用面全量审计测试并冻结 23 项已知缺口清单；重新生成 ZIP 与 MSI |
 
 > 版本阶段：目前统一停留在 `0.1.x`，功能体系完善后再开 `0.2.0+`（2026-11-15 用户确认；原 0.2.0 / 0.3.0 / 0.4.0 已回溯重编号）。
 
