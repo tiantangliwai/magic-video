@@ -11,6 +11,33 @@ pub const SEND_TIMEOUT_MS: u32 = 300;
 pub const KEYUP_BITS: i32 = -1073741824; // 0xC0000000 有符号
 pub const WINDOW_CLASSES: &[&str] = &["PotPlayer64", "PotPlayer", "PotPlayerMini64"];
 
+/// 虚拟键通道的 PostMessageW 三元组，抽成纯函数以便离线单测锁定参数顺序。
+/// 对齐 app/potplayer.py::send_key：PostMessageW(hwnd, WM_USER, POT_SEND_VIRTUAL_KEY, vk)。
+/// 返回 (msg, wParam, lParam)：
+///   msg    = WM_USER (0x0400)
+///   wParam = POT_SEND_VIRTUAL_KEY (0x5010)
+///   lParam = 虚拟键码 vk
+/// 注意：曾把 0x5010 误放进 msg 位置写成 (0x5010, 0, vk)，PotPlayer 不认这条消息，
+/// 而 PostMessageW 只要 hwnd 有效就返回非 0——于是「投递成功」是假象，按钮点了没反应。
+pub fn virtual_key_post_args(vk: u32) -> (u32, usize, isize) {
+    (WM_USER, crate::potplayer::POT_SEND_VIRTUAL_KEY as usize, vk as isize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_key_message_parameter_order_matches_python() {
+        // Python 真机验证版：PostMessageW(target, WM_USER, POT_SEND_VIRTUAL_KEY, vk)
+        // 参数错位曾导致倍速/全屏「界面提示成功、播放器毫无变化」。
+        let (msg, wparam, lparam) = virtual_key_post_args(0x20); // SPACE
+        assert_eq!(msg, 0x0400, "msg 必须是 WM_USER，不能是 0x5010");
+        assert_eq!(wparam, 0x5010, "wParam 必须是 POT_SEND_VIRTUAL_KEY");
+        assert_eq!(lparam, 0x20, "lParam 必须是虚拟键码");
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -86,13 +113,20 @@ mod imp {
     }
 
     /// 投递按键：优先虚拟键命令，失败回退 WM_KEYDOWN/WM_KEYUP（带扫描码）。
+    ///
+    /// 参数顺序必须与 Python 真机验证版 `potplayer.send_key` 逐字一致：
+    ///   PostMessageW(hwnd, WM_USER, POT_SEND_VIRTUAL_KEY, vk)
+    /// 即 msg=WM_USER(0x0400)、wParam=POT_SEND_VIRTUAL_KEY(0x5010)、lParam=vk。
+    /// 曾错误写成 PostMessageW(hwnd, 0x5010, 0, vk)：把命令码塞进 msg 位置，
+    /// PotPlayer 根本不认这条消息；而 PostMessageW 只要 hwnd 有效就返回非 0，
+    /// 于是「虚拟键通道」永远假成功，倍速/全屏点了界面有提示、播放器毫无变化。
     pub fn post_key(hwnd: isize, vk: u32) -> bool {
         if hwnd == 0 {
             return false;
         }
-        // POT_SEND_VIRTUAL_KEY = 0x5010
+        let (msg, wparam, lparam) = virtual_key_post_args(vk);
         let via_vk = unsafe {
-            PostMessageW(hwnd as *mut std::ffi::c_void, 0x5010, 0, vk as LPARAM)
+            PostMessageW(hwnd as *mut std::ffi::c_void, msg, wparam, lparam)
         };
         if via_vk != 0 {
             return true;

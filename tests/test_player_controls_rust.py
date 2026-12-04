@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP_RS = ROOT / "rust" / "crates" / "magic-app" / "src" / "api.rs"
 SYS_RS = ROOT / "rust" / "crates" / "magic-app" / "src" / "system_api.rs"
+WIN_RS = ROOT / "rust" / "crates" / "magic-native" / "src" / "win32" / "potplayer_win.rs"
 
 
 def api_src() -> str:
@@ -82,6 +83,10 @@ class PlayerControlsRustTests(unittest.TestCase):
         self.assertIn("attach_locked", embedded)
         # 等窗口：PotPlayer 异步启动，必须短轮询。
         self.assertIn("Duration::from_secs(4)", embedded)
+        # 换集时当前 PotPlayer 是内嵌子窗口，find_window(0) 找不到；必须走 pot_hwnd()
+        # 带 embed 缓存回退，否则每次换集都超时降级、画面看似没切换。
+        self.assertIn("self.pot_hwnd()", embedded)
+        self.assertNotIn("find_window(0)", embedded)
 
     def test_fast_forward_uses_embed_cached_hwnd(self):
         src = SYS_RS.read_text(encoding="utf-8")
@@ -89,6 +94,24 @@ class PlayerControlsRustTests(unittest.TestCase):
         self.assertIn("embed::status_locked()", ff)
         self.assertIn("read_status(cached)", ff)
         self.assertIn("find_window(cached)", ff)
+
+    def test_post_key_uses_parametrized_message_builder(self):
+        """post_key 必须用可单测的 virtual_key_post_args，不能再内联写死消息参数。
+
+        用户实测「倍速/全屏点了没效果」的真因：旧版把 POT_SEND_VIRTUAL_KEY(0x5010)
+        塞进 PostMessageW 的 msg 位置，写成 (0x5010, 0, vk)。PostMessageW 只要 hwnd
+        有效就返回非 0，于是假成功、播放器毫无变化。参数顺序已由 magic-native 的
+        Rust 单测 virtual_key_message_parameter_order_matches_python 锁定；这里守
+        post_key 不能绕开这个纯函数再内联一次错误的参数。
+        """
+        src = WIN_RS.read_text(encoding="utf-8")
+        self.assertIn("fn virtual_key_post_args(vk: u32)", src)
+        self.assertIn("crate::potplayer::POT_SEND_VIRTUAL_KEY", src)
+        pk = src[src.find("pub fn post_key(hwnd"):]
+        pk = pk[:pk.find("let scan =")]
+        self.assertIn("virtual_key_post_args(vk)", pk)
+        # 不能再出现把 0x5010 直接当 msg 传的旧写法。
+        self.assertNotIn("PostMessageW(\n                hwnd as *mut std::ffi::c_void,\n                0x5010", src)
 
 
 if __name__ == "__main__":

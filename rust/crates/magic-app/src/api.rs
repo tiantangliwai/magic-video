@@ -451,7 +451,7 @@ impl Api {
     /// embedded=false 不是错误，前端会据此提示「已自动降级」。
     fn embed_play(&self, path: &str, position_ms: i64, rect: &Value, title: String) -> (bool, Value) {
         use magic_native::potplayer as pot;
-        use magic_native::win32::{embed, potplayer_win as win};
+        use magic_native::win32::embed;
         let exe = self.potplayer_exe();
         if !std::path::Path::new(&exe).exists() {
             return (false, json!({"ok": false, "error": format!("找不到 PotPlayer：{}", exe)}));
@@ -464,11 +464,13 @@ impl Api {
         }
         let bluetooth = self.bluetooth_probe();
         // 等窗口：PotPlayer 异步启动，短轮询最多 4 秒（对齐 Python wait_window=4.0）。
+        // 换集时当前 PotPlayer 已被 /current 复用成内嵌子窗口，FindWindowW 找不到它；
+        // 必须走 pot_hwnd()（先查 embed 缓存），否则每次换集都超时降级、画面看似没切换。
         let pot_hwnd = {
             let start = std::time::Instant::now();
             let mut h = 0isize;
             while start.elapsed() < Duration::from_secs(4) {
-                h = win::find_window(0);
+                h = self.pot_hwnd();
                 if h != 0 { break; }
                 std::thread::sleep(Duration::from_millis(50));
             }

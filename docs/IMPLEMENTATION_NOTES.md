@@ -667,3 +667,26 @@ Git Bash 下 `git commit` 用 `-m "..."` 或多次 `-m` 分段；PowerShell here
 5. **上一集/下一集换集调用未实现**：`playerAdjacent()` 拿到相邻 `file_id` 后 `playSmart('id', id, true)`，默认 `embeddedMode=true` → 调 `call('play_embedded', ...)`，而 `play_embedded` 正在 `KNOWN_MISSING` 清单里 → 报「未实现」。修复：在 `api.rs` 实装 `play_target`（file_id → 路径/断点/标题，含回收站/不可达目录提示）、`embed_play`（起播 → 等窗口 4s → attach → 失败降级 `embedded=false`）、`play_embedded` / `play_embedded_path`，接入 dispatch，并从审计清单删除这两项。
 
 新增 `tests/test_player_controls_rust.py` 静态契约守护以上五点（真机效果无法离线对拍，靠 `cargo test` + 手动点击验证）；`tests/test_api_surface_audit.py` 的 `KNOWN_MISSING` 减到 21 项并新增播放器入口断言。门禁：增量 39/39、Rust workspace 全 crate 0 失败（magic-app 35 passed / 2 ignored）。**未打包 / 未升版本**：用户当前装的 0.1.12 MSI 不含此修复，要生效需重新出包。
+
+## 22. 播放器控制条修复无效的真因：虚拟键消息参数错位（2026-12-04 深夜）
+
+用户装了 0.1.13（已确认注册表 `DisplayVersion=0.1.13`）后反馈四个按钮「还是没有效果」。回看第 21 节的修复——5 条都落地了、静态契约全绿、真机却无效。根因是**上一轮的判断错在更深处**：第 21 节只确认了「调用了 post_key」，从没验证 `post_key` 内部的消息参数对不对，而真机成败恰恰取决于这几个参数。
+
+**真因（确定性 bug，非静态推测）**：`magic-native/src/win32/potplayer_win.rs::post_key` 的虚拟键通道写成
+```rust
+PostMessageW(hwnd, 0x5010, 0, vk)   // 错：把命令码塞进 msg 位置
+```
+Python 真机验证版 `potplayer.send_key` 是
+```python
+PostMessageW(hwnd, WM_USER=0x0400, POT_SEND_VIRTUAL_KEY=0x5010, vk)   // 对
+```
+即 msg=WM_USER(0x0400)、wParam=0x5010、lParam=vk。Rust 把 0x5010 放到 msg、wParam 写成 0，PotPlayer 根本不认这条消息。更阴险的是 `PostMessageW` 只要 hwnd 有效就返回非 0，于是 `post_key` 永远走「虚拟键通道成功」分支直接 return true——**界面提示「倍速已设为 1.5×」而播放器毫无变化**，正是用户看到的现象。倍速、全屏（独立窗口模式）、播放/暂停兜底三条都经 `post_key`，一并失效。
+
+**修复**：
+- `potplayer_win.rs` 抽出纯函数 `virtual_key_post_args(vk) -> (msg, wParam, lParam)`，返回 `(WM_USER, POT_SEND_VIRTUAL_KEY, vk)`，`post_key` 改用它。
+- 新增 magic-native Rust 单测 `virtual_key_message_parameter_order_matches_python`，直接断言三元组 `(0x0400, 0x5010, vk)`——这是**真正能抓住参数错位**的测试，不是第 21 节那种「代码里有没有这个字符串」的假契约。
+- `tests/test_player_controls_rust.py` 新增 `test_post_key_uses_parametrized_message_builder`，守 `post_key` 不能绕开纯函数再内联错误参数。
+
+**顺带修复换集窗口查找**：第 21 节实装的 `embed_play` 等窗口时仍用 `win::find_window(0)`。换集时当前 PotPlayer 已被 `/current` 复用成内嵌子窗口，`FindWindowW` 只查顶层 → 找不到 → 每次换集都等满 4s 超时、降级为独立窗口，画面看似没切换。改为 `self.pot_hwnd()`（带 embed 缓存 hwnd 回退），对齐 Python `embedded_player._wait_pot_window()` 用的 `potplayer.find_window()`。测试同步断言 `embed_play` 内不得再出现 `find_window(0)`。
+
+**教训**：「静态契约测试全绿」不等于「真机行为正确」。涉及 Win32 消息投递的修复，必须把消息参数（msg / wParam / lParam）抽成纯函数并用单测逐值断言，否则参数错位这类 bug 会一路绿灯。门禁：增量 47/47、Rust workspace 全 crate 0 失败（magic-native 新增 1 例）。未打包、未升版本——需重出安装包用户才能真机验证。
