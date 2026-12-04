@@ -24,6 +24,7 @@
 - 单实例 `single_instance.py`；`Api._window` 私有；`webview.start(gui="edgechromium", private_mode=True)` 不传 background_color；`potplayer.send()` 用 `SendMessageTimeoutW(SMTO_ABORTIFHUNG,300ms)`。
 - 主题 settings.theme + `html[data-theme=dark]`；原生标题栏 `theme_native.py` DWM(20/19)。内嵌 `embedded_player.py` 纯 ctypes SetParent（不碰 window.native），失败降级外部；HWND 写 `settings.embed_hwnd`；退出 finally detach()。库外文件 status=external。
 - 守护：`daemon_auto_start` 默认1，create_window()+init() 双幂等，**Api.__init__ 绝不拉起进程**。关开关会真杀守护→用例必须 mock 进程。
+- Rust 守护无控制台：release（`not(debug_assertions)`）在 `main.rs` crate 根声明 `windows_subsystem = "windows"`，dev 保留控制台供 `--dump-bridge` 诊断；守护日志写 `<data>\logs\daemon.log`，不再 `eprintln!`；`api.rs` 两处 `--daemon` spawn 带 `CREATE_NO_WINDOW` 双保险。契约见 `tests/test_no_console_daemon.py`。
 - 三表无外键：watched_list 是导入快照（importer.commit 唯一 INSERT），播放只写 watch_progress/watch_sessions。**同步必须按 (title,季) 聚合成一条区间行**（12集→1行），先合并旧 `source='playback'` 每集一条（match_by=user 优先）；禁止每集 commit（判重键含集号）。清洗只改 title/title_cn/match_by、保 raw_text/季集/note。
 - completed 只增不减；`dismissed_at` 是继续观看软删。`get_history()` 按作品标题分组只留最新会话，无标题按 file_id/-id；只收拢展示、旧会话零删；禁用按 file_id 分组。
 - 人工清理 `file_ops.py`：`SHFileOperationW(FO_DELETE|FOF_ALLOWUNDO)` 进回收站，拒相对路径/非视频/符号链接/系统目录，失败不降级永久删，单次上限300；`delete_history_session` 是唯一 `DELETE FROM watch_sessions`；DB 零 DELETE 只 UPDATE deleted_at。

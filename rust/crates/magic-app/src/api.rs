@@ -1,6 +1,8 @@
 //! JS bridge 的 Api：复刻 app/api.py 暴露给前端的方法契约。
 //! 采用逐批迁移：已实现的方法走具体 handler，未实现的返回结构化错误（不静默）。
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -609,7 +611,15 @@ impl Api {
         }
         let exe = std::env::current_exe();
         let exe = match exe { Ok(e) => e, Err(e) => return (false, json!({"ok": false, "error": e.to_string()})) };
-        match std::process::Command::new(exe).arg("--daemon").spawn() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--daemon");
+        #[cfg(windows)]
+        {
+            // 即使 exe 退回控制台子系统也不弹黑框；双保险。
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        match cmd.spawn() {
             Ok(child) => (true, json!({"ok": true, "pid": child.id()})),
             Err(e) => (false, json!({"ok": false, "error": e.to_string()})),
         }
@@ -635,7 +645,15 @@ impl Api {
             Ok(e) => e,
             Err(e) => return (true, json!({"ok": false, "started": false, "error": e.to_string()})),
         };
-        match std::process::Command::new(exe).arg("--daemon").spawn() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--daemon");
+        #[cfg(windows)]
+        {
+            // 即使 exe 退回控制台子系统也不弹黑框；双保险。
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        match cmd.spawn() {
             Ok(_) => (true, json!({"ok": true, "started": true})),
             Err(e) => (true, json!({"ok": false, "started": false, "error": e.to_string()})),
         }

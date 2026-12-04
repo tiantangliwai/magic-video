@@ -1,6 +1,9 @@
 //! Magic Video —— 零 Python 运行时的 Rust 主程序。
 //! 原生窗口 tao + WebView2(wry)，复用 web/ 现有 HTML UI，JS bridge 走 IPC。
 
+// release/打包版走 GUI 子系统，不再弹控制台；dev 构建保留控制台便于 --dump-bridge 等诊断。
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 mod bridge;
 mod config;
@@ -453,11 +456,26 @@ fn run_daemon_entry() -> wry::Result<()> {
     let portable = exe_dir.join("portable.txt").exists();
     let layout = Layout::resolve(true, &exe_dir, &data_override, portable);
     let db_path = layout.db_path().to_string_lossy().to_string();
+    // daemon 日志落文件，不再写 stderr：release 版是 GUI 子系统，stderr 无处可见；
+    // 即使 dev 有控制台，后台进程也不该把日志混进用户看到的命令行窗口。
+    let daemon_log = |msg: &str| {
+        use std::io::Write;
+        let logs = layout.data_dir.join("logs");
+        let _ = std::fs::create_dir_all(&logs);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs.join("daemon.log"))
+        {
+            let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            let _ = writeln!(f, "[{}] {}", ts, msg);
+        }
+    };
 
     // 默认设置与 Python config.DEFAULTS 全量对齐（INSERT OR IGNORE 幂等）。
     let defaults = config::defaults();
     if let Err(e) = magic_db::init_db(&db_path, &defaults) {
-        eprintln!("[daemon] init_db 失败：{e}");
+        daemon_log(&format!("[daemon] init_db 失败：{e}"));
         return Ok(());
     }
 
@@ -475,7 +493,7 @@ fn run_daemon_entry() -> wry::Result<()> {
     let heart = |value: &str| {
         let _ = magic_db::set_setting(&db_path, "daemon_heartbeat", value);
     };
-    eprintln!("[daemon] watcher 启动，db={}", db_path);
+    daemon_log(&format!("[daemon] watcher 启动，db={}", db_path));
     while !stop.load(Ordering::Relaxed) {
         // 主窗口请求停止：置 stop 让循环收尾。
         let stop_req = magic_db::get_int(&db_path, "daemon_stop_request", 0, &defaults).unwrap_or(0);
@@ -516,7 +534,7 @@ fn run_daemon_entry() -> wry::Result<()> {
     }
     let _ = watcher.close_session();
     let _ = magic_db::set_setting(&db_path, "daemon_heartbeat", "0");
-    eprintln!("[daemon] watcher 退出");
+    daemon_log("[daemon] watcher 退出");
     Ok(())
 }
 
