@@ -5,6 +5,28 @@
 
 ---
 
+## [0.1.13] - 2026-12-04
+
+**主题：修复软件内播放时「上一集 / 下一集 / 倍速 / 全屏」四个控制按钮无效。** 把 0.1.12 安装包里缺失的播放器控制链路补齐进新包。
+
+### Fixed
+
+- **上一集 / 下一集**：换集走 `playSmart`，软件内播放模式下调用未实现的 `play_embedded`。现补齐 `play_embedded` / `play_embedded_path`（起播 → 等窗口 → 嵌入 → 失败自动降级外部播放），并从 API 审计缺口清单移除。
+- **窗口句柄找不到（根因）**：软件内播放时 PotPlayer 是子窗口（`WS_CHILD`），`FindWindowW` 只查顶层窗口返回 0，指令根本没发出去。新增 `pot_hwnd()` 从内嵌状态读回子窗口句柄，`player_control` / `player_speed` / 快进三处统一回退，对齐 Python 版的缓存 hwnd 逻辑。
+- **倍速只算不投**：`player_speed` 此前算完 plan 就返回成功、前端提示已设置但 PotPlayer 无变化。现实装「复位 + 按 N 次加速键」真正投递，并修正读错的设置项名（`speed_step` → `pot_speed_step`）。
+- **全屏无效**：控制指令三条通道都不覆盖 fullscreen。现接入模拟按键通道（读 `pot_key_fullscreen`）。
+- **自定义键位失效**：`player_control` 用 `binding(action, None)` 写死默认值，用户在「设置 → 播放控制」改的键位不生效。现四处键位都改读用户自定义设置。
+
+### Added
+
+- 新增 `tests/test_player_controls_rust.py` 静态契约守护以上五点；`tests/test_api_surface_audit.py` 的 `KNOWN_MISSING` 减到 21 项并新增播放器入口断言。
+
+### Tests
+
+- 增量 39/39 全绿；Rust workspace 全 crate 0 失败（magic-app 35 passed / 2 ignored）。发版全量 Python 1440/1440、Rust workspace 全 crate 0 失败、语法与版本一致性 16/16 全绿；重新生成 ZIP 与 MSI（`--selftest` 返回 `ok=True version=0.1.13 backend=rust`）。
+
+---
+
 ## [0.1.12] - 2026-12-04
 
 **主题：修复「看过的列表改名」报错，并对前端调用面做全量审计。** 把 0.1.11 安装包里缺失的 Rust 方法一次性补齐进新包。
