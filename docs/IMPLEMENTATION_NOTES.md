@@ -655,3 +655,15 @@ Git Bash 下 `git commit` 用 `-m "..."` 或多次 `-m` 分段；PowerShell here
 - 补实现在 `rust/crates/magic-app/src/write_api.rs`：改名写 `watched_list`，用户中文名记 `name_alias(source='user')`，发布组串按空处理；封面键走 `subjects.title_cn` 迁移（文件与 `cover_local` 不动）；媒体库同季同步用改名前的 `title_cn`/`title` 定位，`magic_core::season_key` 折算季号，命中 >300 放弃，写回 `match_by='user'`。Rust 单测新增 `update_watched_renames_and_propagates_to_same_season`。
 - **全量审计**：新增 `tests/test_api_surface_audit.py`，抽取 `web/app.js` 全部 `call('xxx')`（含动态分支三个字面量）与 Rust 源码字符串字面量求差集。修好后仍有 **23 个**调用面未迁移，冻结在 `KNOWN_MISSING`：`cancel_cover_fetch`、`clear_subtitle`、`close_panel`、`delete_local_files`、`export_nfo`、`export_snapshot`、`export_table`、`find_subtitles`、`import_alias_file`、`obsidian_open_folder`、`obsidian_sync`、`open_panel`、`open_snapshot_notes`、`play_embedded`、`play_embedded_path`、`preview_import`、`preview_import_file`、`rematch_all`、`rename_work`、`scan_now`、`select_subtitle`、`start_cover_fetch`、`web_search`。每修好一个必须从清单删除，测试才会通过。
 - 门禁：增量 32/32、magic-app Rust 35 passed / 2 ignored，全绿。未打包、未升版本。
+
+## 21. 播放器控制条四按钮无效（2026-12-04 夜）
+
+用户反馈「PotPlayer 的快捷按键：上一集 / 下一集 / 调整倍速 / 全屏按钮都没有效果」。前端分发（`handleAction` 的 `player-prev/next/speed/fullscreen`）与 CSS 全屏都正常，四个按钮全部卡在 Rust 迁移缺口——这是「代码结构在、真机效果没有」的典型：
+
+1. **窗口句柄找不到（最关键）**：内嵌播放后 PotPlayer 是 `WS_CHILD`，`FindWindowW` 只查顶层窗口，Rust `player_control` / `player_speed` / `player_fast_forward` 全都 `find_window(0)` → 返回 0 → 指令直接失败。Python 版 `find_window()` 有 `_cached_embedded_hwnd()` 子窗口回退。修复：新增 `Api::pot_hwnd()` 从 `magic_native::win32::embed::status_locked()` 读缓存 hwnd 再传给 `find_window`；`system_api::fast_forward` 同样读 embed 缓存。
+2. **倍速只算不投**：Rust `player_speed` 旧版调 `speed_plan()` 算出 plan 就返回 `ok=true`——前端弹「倍速已设为 1.5×」，PotPlayer 毫无变化。修复：对齐 Python `apply_speed`，先投 `reset_speed` 归 1.0，再按 `presses` 次 `faster`，真正 `win::post_key`。顺带修设置项名：旧版读 `speed_step`，设置页实际写 `pot_speed_step`。
+3. **全屏没有通道**：`player_control` 的通道 1/2（WM_COMMAND / POT_SET_PLAY_STATUS）没有 fullscreen 码，通道 3 旧版只匹配 `play_pause|stop`，fullscreen 三条全不沾 → 返回「指令没有送出去」。修复：通道 3 加入 `fullscreen`（默认 ENTER 键）。
+4. **键位写死默认值**：`binding(action, None)` 永远用默认键，用户在「设置 → 播放控制」改的键位不生效。修复：新增 `Api::pot_key()` 读 `pot_key_<action>` 设置覆盖默认值，`player_bindings` / `player_control` / `player_speed` 统一走它。
+5. **上一集/下一集换集调用未实现**：`playerAdjacent()` 拿到相邻 `file_id` 后 `playSmart('id', id, true)`，默认 `embeddedMode=true` → 调 `call('play_embedded', ...)`，而 `play_embedded` 正在 `KNOWN_MISSING` 清单里 → 报「未实现」。修复：在 `api.rs` 实装 `play_target`（file_id → 路径/断点/标题，含回收站/不可达目录提示）、`embed_play`（起播 → 等窗口 4s → attach → 失败降级 `embedded=false`）、`play_embedded` / `play_embedded_path`，接入 dispatch，并从审计清单删除这两项。
+
+新增 `tests/test_player_controls_rust.py` 静态契约守护以上五点（真机效果无法离线对拍，靠 `cargo test` + 手动点击验证）；`tests/test_api_surface_audit.py` 的 `KNOWN_MISSING` 减到 21 项并新增播放器入口断言。门禁：增量 39/39、Rust workspace 全 crate 0 失败（magic-app 35 passed / 2 ignored）。**未打包 / 未升版本**：用户当前装的 0.1.12 MSI 不含此修复，要生效需重新出包。

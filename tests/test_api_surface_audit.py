@@ -33,7 +33,7 @@ KNOWN_MISSING = {
     "cancel_cover_fetch", "clear_subtitle", "close_panel", "delete_local_files",
     "export_nfo", "export_snapshot", "export_table", "find_subtitles",
     "import_alias_file", "obsidian_open_folder", "obsidian_sync", "open_panel",
-    "open_snapshot_notes", "play_embedded", "play_embedded_path", "preview_import", "preview_import_file",
+    "open_snapshot_notes", "preview_import", "preview_import_file",
     "rematch_all", "rename_work", "scan_now", "select_subtitle",
     "start_cover_fetch", "web_search",
 }
@@ -52,6 +52,14 @@ class ApiSurfaceAuditTests(unittest.TestCase):
         # 用户实际报错的入口必须有 Rust 实现，不能再留在 KNOWN_MISSING。
         self.assertNotIn("update_watched", KNOWN_MISSING)
         self.assertIn("update_watched", rust_literals())
+
+    def test_player_control_entrypoints_are_implemented(self):
+        # 播放控制条四个按钮依赖的 API 必须都在 Rust 里实现，不能退回 KNOWN_MISSING。
+        # 上一集/下一集换集时 embeddedMode 默认 true，必然走 play_embedded。
+        for name in ("play_embedded", "play_embedded_path", "player_control",
+                     "player_speed", "player_adjacent", "player_fast_forward"):
+            self.assertIn(name, rust_literals(), f"{name} 未实现")
+            self.assertNotIn(name, KNOWN_MISSING, f"{name} 不应再登记为缺失")
 
 
 if __name__ == "__main__":

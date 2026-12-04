@@ -84,7 +84,10 @@ fn fast_forward(args: &[Value]) -> Value {
     if !(1.0..=3600.0).contains(&delta_s) {
         return json!({"ok": false, "error": "快进秒数只能在 1~3600 之间"});
     }
-    let status = magic_native::win32::potplayer_win::read_status(0);
+    // 内嵌后 PotPlayer 是子窗口：从 embed 状态读缓存 hwnd，与 potplayer.find_window 回退一致。
+    let cached = magic_native::win32::embed::status_locked()
+        .get("pot_hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+    let status = magic_native::win32::potplayer_win::read_status(cached);
     if !status.get("available").and_then(|v| v.as_bool()).unwrap_or(false) {
         return json!({"ok": false, "error": status.get("reason").cloned().unwrap_or_else(|| json!("PotPlayer 未运行"))});
     }
@@ -97,7 +100,7 @@ fn fast_forward(args: &[Value]) -> Value {
         return json!({"ok": true, "position_ms": position, "target_ms": position,
                       "delta_ms": 0, "at_end": true});
     }
-    let hwnd = magic_native::win32::potplayer_win::find_window(0);
+    let hwnd = magic_native::win32::potplayer_win::find_window(cached);
     if hwnd == 0 || !magic_native::win32::potplayer_win::post_status(hwnd, 0x5005, target as isize) {
         return json!({"ok": false, "error": "跳转失败：找不到播放器窗口", "position_ms": position});
     }

@@ -164,6 +164,8 @@ impl Api {
             "player_speed" => self.player_speed(args),
             "player_control" => self.player_control(args),
             "play_file" | "play_external" => self.play_file(args),
+            "play_embedded" => self.play_embedded(args),
+            "play_embedded_path" => self.play_embedded_path(args),
             "embed_status" => self.embed_status(args),
             "embed_sync" => self.embed_sync(args),
             "embed_stop" => self.embed_stop(args),
@@ -278,18 +280,69 @@ impl Api {
 
     fn player_bindings(&self, _args: &[Value]) -> (bool, Value) {
         let bindings: serde_json::Map<String, Value> = magic_native::potplayer::DEFAULT_KEY_BINDINGS
-            .iter().map(|(k, v)| (k.to_string(), Value::String(v.to_string()))).collect();
+            .iter().map(|(k, _)| {
+                let key = self.pot_key(k);
+                (k.to_string(), Value::String(key))
+            }).collect();
         (true, json!({"ok": true, "bindings": bindings}))
     }
 
+    /// 读取一个播放动作的键位：设置项 `pot_key_<action>` 覆盖默认值。
+    /// Python 版 `potplayer.binding()` 从 DB 读同名设置，缺了它用户自定义键位全部失效。
+    fn pot_key(&self, action: &str) -> String {
+        let path = self.db_path().to_string_lossy().to_string();
+        let key = format!("pot_key_{}", action);
+        let override_val = magic_db::get_setting(&path, &key, None, &std::collections::HashMap::new())
+            .ok().flatten();
+        magic_native::potplayer::binding(action, override_val.as_deref())
+    }
+
+    /// 解析 PotPlayer 窗口句柄：内嵌播放后 PotPlayer 变成 WS_CHILD，
+    /// `FindWindowW` 找不到顶层窗口，必须回退到 embed 状态里缓存的 hwnd。
+    /// 对齐 Python `potplayer.find_window()` 的 `_cached_embedded_hwnd()` 回退分支。
+    fn pot_hwnd(&self) -> isize {
+        let cached = magic_native::win32::embed::status_locked()
+            .get("pot_hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+        magic_native::win32::potplayer_win::find_window(cached)
+    }
+
     fn player_speed(&self, args: &[Value]) -> (bool, Value) {
+        use magic_native::potplayer as pot;
+        use magic_native::win32::potplayer_win as win;
         let target = args.first().and_then(|v| v.as_f64()).unwrap_or(1.0);
         let path = self.db_path().to_string_lossy().to_string();
-        let step_raw = magic_db::get_setting(&path, "speed_step", None, &std::collections::HashMap::new()).ok().flatten();
-        let step = magic_native::potplayer::speed_step(step_raw.as_deref());
-        let plan = magic_native::potplayer::speed_plan(target, step);
+        // 设置页写入的是 pot_speed_step（见 write_api.rs 白名单）；此前误读 speed_step，
+        // 导致用户调步进后算法仍用默认 0.25。
+        let step_raw = magic_db::get_setting(&path, "pot_speed_step", None, &std::collections::HashMap::new())
+            .ok().flatten();
+        let step = pot::speed_step(step_raw.as_deref());
+        let plan = pot::speed_plan(target, step);
         let ok = plan.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-        (ok, plan)
+        if !ok { return (false, plan); }
+        // 关键修复：旧 Rust 版只算 plan 就返回 ok=true，从不投按键——界面提示
+        // 「倍速已设为 1.5×」但 PotPlayer 毫无变化。对齐 Python apply_speed：
+        // 先复位到 1.0，再按 N 次加速键，结果与当前倍速无关、可重复调用。
+        let hwnd = self.pot_hwnd();
+        if hwnd == 0 {
+            return (false, json!({"ok": false, "error": "PotPlayer 未运行"}));
+        }
+        let reset_key = self.pot_key("reset_speed");
+        let reset_vk = pot::VK_CODES.iter().find(|(k, _)| *k == reset_key).map(|(_, vk)| *vk).unwrap_or(0);
+        if reset_vk == 0 || !win::post_key(hwnd, reset_vk as u32) {
+            return (false, json!({"ok": false, "error": "倍速复位失败（播放器窗口可能已关闭）"}));
+        }
+        let presses = plan.get("presses").and_then(|v| v.as_u64()).unwrap_or(0);
+        let faster_key = self.pot_key("faster");
+        let faster_vk = pot::VK_CODES.iter().find(|(k, _)| *k == faster_key).map(|(_, vk)| *vk).unwrap_or(0);
+        if presses > 0 && faster_vk == 0 {
+            return (false, json!({"ok": false, "error": "加速键位无效"}));
+        }
+        for _ in 0..presses {
+            if !win::post_key(hwnd, faster_vk as u32) {
+                return (false, json!({"ok": false, "error": "倍速调整失败（播放器窗口可能已关闭）"}));
+            }
+        }
+        (true, plan)
     }
 
     /// control 三通道：WM_COMMAND → POT_SET_PLAY_STATUS → 模拟按键，每条发后复查状态。
@@ -297,7 +350,8 @@ impl Api {
         use magic_native::potplayer as pot;
         use magic_native::win32::potplayer_win as win;
         let action = args.first().and_then(|v| v.as_str()).unwrap_or("");
-        let hwnd = win::find_window(0);
+        // 内嵌后 PotPlayer 是子窗口，find_window(0) 找不到；必须带 embed 缓存 hwnd 回退。
+        let hwnd = self.pot_hwnd();
         if hwnd == 0 {
             return (false, json!({"ok": false, "error": "指令没有送出去（播放器窗口可能已关闭）"}));
         }
@@ -322,9 +376,11 @@ impl Api {
                 }
             }
         }
-        // 通道 3：模拟按键（play_pause/stop 有默认键位）
-        if via.is_empty() && matches!(action, "play_pause" | "stop") {
-            let key = pot::binding(action, None);
+        // 通道 3：模拟按键。对齐 Python：fullscreen 没有 WM_COMMAND/状态码，
+        // 只能走这条通道（键位默认 ENTER）；play_pause/stop 作为前两条通道失败后的兜底。
+        // 键位一律读用户自定义设置，不能再用 binding(action, None) 写死默认值。
+        if via.is_empty() && matches!(action, "play_pause" | "stop" | "fullscreen") {
+            let key = self.pot_key(action);
             if let Some((_, vk)) = pot::VK_CODES.iter().find(|(k, _)| *k == key) {
                 if win::post_key(hwnd, *vk as u32) { via = "key"; }
             }
@@ -341,6 +397,143 @@ impl Api {
         }
         let ok = match want { Some(t) => state == t, None => true };
         (ok, json!({"ok": ok, "action": action, "state": state, "via": via}))
+    }
+
+    /// 解析播放目标：(路径, 断点毫秒, 展示标题)。对齐 app/api.py::_play_target。
+    /// 用户从「继续观看」移除过的条目，这里重新播放时让它回来（只清 dismissed_at，进度保留）。
+    fn play_target(&self, file_id: i64, from_start: bool) -> Result<(String, i64, String), Value> {
+        let db = self.db_path().to_string_lossy().to_string();
+        let rec = magic_db::row(&db, "SELECT * FROM media_files WHERE id = ?", &[json!(file_id)])
+            .ok().flatten().ok_or_else(|| json!({"ok": false, "error": "找不到该文件记录"}))?;
+        let path = rec.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !std::path::Path::new(&path).exists() {
+            let deleted = rec.get("deleted_at").and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty()).unwrap_or(false);
+            let missing = rec.get("missing_since").and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty()).unwrap_or(false);
+            if deleted {
+                return Err(json!({"ok": false, "error": "本地文件已移入回收站；观看记录已保留，恢复文件后再播放"}));
+            }
+            if missing {
+                return Err(json!({"ok": false, "error": "文件所在目录当前不可达（移动硬盘没插 / 网络盘掉线 / 盘符变了）。观看进度已完整保留——插回硬盘后在设置页用「路径重定位」修正路径即可继续播放"}));
+            }
+            return Err(json!({"ok": false, "error": "文件不在扫描库中或已被移动，请先扫描所在目录"}));
+        }
+        let as_i64 = |v: Option<&Value>| -> i64 {
+            match v {
+                Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+                Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
+                _ => 0,
+            }
+        };
+        let mut position = 0i64;
+        if !from_start {
+            if let Some(pr) = magic_db::row(&db,
+                "SELECT position_ms, completed FROM watch_progress WHERE file_id = ?", &[json!(file_id)])
+                .ok().flatten()
+            {
+                if as_i64(pr.get("completed")) == 0 {
+                    position = as_i64(pr.get("position_ms"));
+                }
+            }
+        }
+        let _ = magic_db::execute(&db,
+            "UPDATE watch_progress SET dismissed_at = NULL WHERE file_id = ? AND dismissed_at IS NOT NULL",
+            &[json!(file_id)]);
+        let title = ["title_cn", "title_guess", "filename"].iter()
+            .find_map(|k| rec.get(*k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).map(|s| s.to_string()))
+            .unwrap_or_default();
+        Ok((path, position, title))
+    }
+
+    /// 软件内播放的公共实现：起播 → 等窗口 → attach → 失败降级。
+    /// 对齐 app/embedded_player.py::play：任一环节失败都让 PotPlayer 独立窗口照常播放，
+    /// embedded=false 不是错误，前端会据此提示「已自动降级」。
+    fn embed_play(&self, path: &str, position_ms: i64, rect: &Value, title: String) -> (bool, Value) {
+        use magic_native::potplayer as pot;
+        use magic_native::win32::{embed, potplayer_win as win};
+        let exe = self.potplayer_exe();
+        if !std::path::Path::new(&exe).exists() {
+            return (false, json!({"ok": false, "error": format!("找不到 PotPlayer：{}", exe)}));
+        }
+        let argv = pot::play_args(&exe, path, position_ms, true);
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        if let Err(e) = cmd.spawn() {
+            return (false, json!({"ok": false, "error": e.to_string(), "embedded": false}));
+        }
+        let bluetooth = self.bluetooth_probe();
+        // 等窗口：PotPlayer 异步启动，短轮询最多 4 秒（对齐 Python wait_window=4.0）。
+        let pot_hwnd = {
+            let start = std::time::Instant::now();
+            let mut h = 0isize;
+            while start.elapsed() < Duration::from_secs(4) {
+                h = win::find_window(0);
+                if h != 0 { break; }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            h
+        };
+        if pot_hwnd == 0 {
+            return (true, json!({"ok": true, "embedded": false, "fallback": true,
+                "reason": "未检测到 PotPlayer 窗口，已自动切回独立窗口播放",
+                "position_ms": position_ms, "args": argv, "bluetooth": bluetooth}));
+        }
+        let main_hwnd = embed::find_main_window(true);
+        if main_hwnd == 0 {
+            let _ = embed::detach_locked();
+            return (true, json!({"ok": true, "embedded": false, "fallback": true,
+                "reason": "找不到主窗口句柄，已自动切回独立窗口播放",
+                "position_ms": position_ms, "args": argv, "bluetooth": bluetooth}));
+        }
+        let px_rect = embed::rect_from_css(rect, None);
+        let attached = embed::attach_locked(pot_hwnd, main_hwnd, px_rect);
+        if attached.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let mut out = attached;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("ok".to_string(), json!(true));
+                obj.insert("embedded".to_string(), json!(true));
+                obj.insert("fallback".to_string(), json!(false));
+                obj.insert("title".to_string(), json!(title));
+                obj.insert("position_ms".to_string(), json!(position_ms));
+                obj.insert("args".to_string(), json!(argv));
+                obj.insert("bluetooth".to_string(), bluetooth);
+            }
+            (true, out)
+        } else {
+            let reason = attached.get("error").and_then(|v| v.as_str()).unwrap_or("内嵌失败");
+            let _ = embed::detach_locked();
+            (true, json!({"ok": true, "embedded": false, "fallback": true,
+                "reason": format!("内嵌失败（{}），已自动切回独立窗口播放", reason),
+                "position_ms": position_ms, "args": argv, "bluetooth": bluetooth}))
+        }
+    }
+
+    fn play_embedded(&self, args: &[Value]) -> (bool, Value) {
+        let file_id = args.first().and_then(|v| v.as_i64()).unwrap_or(0);
+        let from_start = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+        let rect = args.get(2).cloned().unwrap_or_else(|| json!({}));
+        let (path, position, title) = match self.play_target(file_id, from_start) {
+            Ok(v) => v,
+            Err(e) => return (false, e),
+        };
+        self.embed_play(&path, position, &rect, title)
+    }
+
+    fn play_embedded_path(&self, args: &[Value]) -> (bool, Value) {
+        let path = args.first().and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let p = std::path::Path::new(&path);
+        if !p.is_file() {
+            return (false, json!({"ok": false, "error": "文件不存在或已被移动"}));
+        }
+        let suffix = p.extension().and_then(|e| e.to_str())
+            .map(|s| format!(".{}", s.to_lowercase())).unwrap_or_default();
+        if !magic_native::fileops::VIDEO_EXTS.contains(&suffix.as_str()) {
+            return (false, json!({"ok": false, "error": "不是受支持的视频文件"}));
+        }
+        let rect = args.get(1).cloned().unwrap_or_else(|| json!({}));
+        let title = p.file_name().and_then(|n| n.to_str()).unwrap_or(&path).to_string();
+        self.embed_play(&path, 0, &rect, title)
     }
 
     /// 起播：拼参数 → Popen → 挂蓝牙结果。这里用 std::process::Command 替代 subprocess.Popen。
