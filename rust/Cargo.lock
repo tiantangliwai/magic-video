@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "magic-app"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "magic-blacklist"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "magic-core",
  "pyo3",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "magic-bridge"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "pyo3",
  "pythonize",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "magic-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "fancy-regex",
  "pyo3",
@@ -1814,7 +1814,7 @@ dependencies = [
 
 [[package]]
 name = "magic-db"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "chrono",
  "pyo3",
@@ -1826,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "magic-io"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "magic-core",
  "pyo3",
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "magic-media"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "fancy-regex",
  "magic-text",
@@ -1848,7 +1848,7 @@ dependencies = [
 
 [[package]]
 name = "magic-metadata"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "fancy-regex",
  "magic-core",
@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "magic-native"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "fancy-regex",
  "pyo3",
@@ -1871,7 +1871,7 @@ dependencies = [
 
 [[package]]
 name = "magic-service"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "chrono",
  "magic-blacklist",
@@ -1885,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "magic-sites"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "fancy-regex",
  "serde_json",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "magic-text"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "fancy-regex",
  "pyo3",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "magic-tree"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "fancy-regex",
  "magic-core",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "magic-watcher"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "magic-db",
  "serde_json",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "magic-watchlist"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "magic-blacklist",
  "magic-core",

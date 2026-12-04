@@ -1,11 +1,36 @@
-# 自测与单元测试报告 · v0.1.10
+# 自测与单元测试报告 · v0.1.11
 
-> 最新门禁：2026-12-04（v0.1.10 打包门禁）；环境：Windows 10 专业版 / Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157。
+> 最新门禁：2026-12-04（v0.1.11 打包门禁）；环境：Windows 10 专业版 / Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157。
 > 本报告只记录**实际跑过的命令与真实输出**，未实测的能力不会写成「通过」。
 
 ---
 
-## 0.0 v0.1.10 发版门禁（2026-12-04）
+## 0.0 v0.1.11 发版门禁（2026-12-04）
+
+修复安装版 daemon 控制台黑框后重出安装包。触发条件：用户明确要求「重新出安装包」（发版白名单②）。
+
+| 门禁项 | 命令 | 实测结果 |
+|---|---|---|
+| Python 语法 | `python -m compileall -q app tests cli.py build_dist.py dev.py run_tests.py run_changed_tests.py` | 通过 |
+| 前端语法 | `node --check web/app.js` | 通过 |
+| Python 全量 | `python run_tests.py` | **1431 / 1431 全绿**（0 失败 / 0 错误 / 0 跳过，213.23s） |
+| Rust 全量 workspace | `cargo test --workspace --manifest-path rust/Cargo.toml --quiet` | 全 crate 0 失败（magic-app 34 passed / 2 ignored） |
+| 打包链验收 | `python build_dist.py` + `magic-video.exe --selftest` | 见下方产物清单 |
+
+增量门禁先行：33/33 全绿（含新增 `tests/test_no_console_daemon.py`）。
+
+产物清单：
+
+| 文件 | 大小 | SHA-256 前 16 位 |
+|---|---|---|
+| `dist/MagicVideo-0.1.11-win64-portable.zip` | 11.8 MB（12,380,731 B） | `3a70675fc957f97c` |
+| `dist/MagicVideo-0.1.11-win64.msi` | 11.4 MB（11,948,032 B） | `265cac4db9bca2d5` |
+
+自检：`magic-video.exe --selftest` 返回 `ok=True version=0.1.11 backend=rust`；release exe 的 PE `Subsystem=2`（GUI），确认不再按控制台子系统启动。正库只读核对：`watched_list=140` / `media_files=2105` / `watchlist=874`，md5 变化来自守护心跳写入，业务数据未动。
+
+---
+
+## 0.1 v0.1.10 发版门禁（2026-12-04）
 
 Rust 全量零 Python 化后首个安装包。触发条件：用户明确要求「打包并覆盖安装」（发版白名单②）。
 

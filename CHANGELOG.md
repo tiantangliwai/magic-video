@@ -5,6 +5,20 @@
 
 ---
 
+## [0.1.11] - 2026-12-04
+
+**主题：修掉安装版守护进程弹出的命令行黑框。** 守护功能不变，只把后台进程从控制台子系统里摘出来。
+
+### Fixed
+
+- **安装版不再弹 `[daemon] watcher 启动，db=...` 黑框**：Rust 版 `magic-video.exe` 原本是控制台子系统，`--daemon` 子进程继承控制台并把启动日志打到 stderr。现在 release 版在 crate 根声明 `windows_subsystem = "windows"`（dev 构建保留控制台供诊断），守护日志改写 `<data>\logs\daemon.log`，两处 daemon spawn 再加 `CREATE_NO_WINDOW` 双保险。
+
+### Tests
+
+- 新增 `tests/test_no_console_daemon.py` 静态契约；增量 33/33 全绿；发版全量 Python 1431/1431、Rust workspace 0 失败；`cargo check -p magic-app` 通过。
+
+---
+
 ## [0.1.10] - 2026-12-04
 
 **主题：Rust 全量零 Python 化后的首个安装包。** 把 0.1.9 之后积累的封面破图、页面卡顿、发布组串标题、启动慢等问题一次性固化进安装包。

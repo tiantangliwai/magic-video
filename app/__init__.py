@@ -2,7 +2,7 @@
 import os as _os
 import sys as _sys
 
-__version__ = "0.1.10"
+__version__ = "0.1.11"
 
 # Rust 迁移阶段 1 的零侵入切换点：
 # 调用方一律写 ``from app import textmatch``，这里在包初始化时决定它拿到哪个实现。
