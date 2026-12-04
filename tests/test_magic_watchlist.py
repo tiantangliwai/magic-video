@@ -16,6 +16,8 @@ import unittest
 import unittest.mock as mock
 from pathlib import Path
 
+from tests.base import IsolatedDbTestCase
+
 ROOT = Path(__file__).resolve().parent.parent
 PYD = ROOT / "app" / "magic_watchlist.pyd"
 
@@ -34,7 +36,7 @@ def _load_rust():
 
 
 @unittest.skipUnless(PYD.exists(), "magic_watchlist.pyd 未编译")
-class MagicWatchlistTests(unittest.TestCase):
+class MagicWatchlistTests(IsolatedDbTestCase):
     @classmethod
     def setUpClass(cls):
         cls.rust = _load_rust()

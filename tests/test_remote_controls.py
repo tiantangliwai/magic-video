@@ -233,5 +233,14 @@ class RemoteCommandTests(IsolatedDbTestCase):
         self.assertIn("serve_forever()", src)
 
     def test_build_collects_remote_server_module(self):
-        src = (ROOT / "build_dist.py").read_text(encoding="utf-8")
-        self.assertIn('"--hidden-import", "app.remote_server"', src)
+        """Rust 零 Python 化后不再有 --hidden-import（那是 PyInstaller 的收模块语法）；
+
+        远程服务状态改由 magic-app 的 system_api.rs 路由提供，构建链是把 Rust exe
+        整个 stage 进包。这里守护 remote_status 在 Rust 后端有对应实现。
+        """
+        src = (ROOT / "system_api.rs").read_text(encoding="utf-8") if (ROOT / "system_api.rs").exists() else \
+            (ROOT / "rust" / "crates" / "magic-app" / "src" / "system_api.rs").read_text(encoding="utf-8")
+        self.assertIn('"remote_status"', src)
+        self.assertIn('fn remote_status(', src)
+        build = (ROOT / "build_dist.py").read_text(encoding="utf-8")
+        self.assertNotIn("--hidden-import", build)

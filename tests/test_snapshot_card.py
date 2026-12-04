@@ -26,7 +26,8 @@ class SnapshotApiTests(unittest.TestCase):
         with mock.patch("app.api.covers.status", return_value={}), \
              mock.patch("app.api.snapshot.status", return_value={
                  "ok": True, "generated_at": "2026-11-19 23:55:11", "total": 1}), \
-             mock.patch.object(Api, "_daemon_auto_start_enabled", return_value=False):
+             mock.patch.object(Api, "_daemon_auto_start_enabled", return_value=False), \
+             mock.patch.object(Api, "remote_status", return_value={"running": False}):
             with mock.patch.object(self._api(), "daemon_running", return_value={"running": False}):
                 api = self._api()
                 st = api.process_status()

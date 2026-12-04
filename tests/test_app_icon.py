@@ -39,6 +39,9 @@ class AppIconContractTests(unittest.TestCase):
         self.assertIn('<Icon Id="AppIconIco"', wxs)
         self.assertIn('Icon="AppIconIco"', wxs)
         self.assertIn('Value="AppIconIco"', wxs)
+        # SourceDir 注入值无尾部分隔符，heat 生成的 File Source 也是 $(var.SourceDir)\...，
+        # 手写 Icon 路径必须带前导反斜杠，否则拼成 rust-stageassets\... → LGHT0103 打包失败。
+        self.assertIn('SourceFile="$(var.SourceDir)\\assets\\brand\\app-icon.ico"', wxs)
         dist = read("build_dist.py")
         self.assertIn('"assets" / "brand"', dist)
 

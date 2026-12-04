@@ -36,9 +36,11 @@ class TwoStageRenderTests(unittest.TestCase):
 
     def test_media_library_cards_paint_placeholder_before_cover_await(self):
         fn = JS[JS.index("if (mode === 'cards')"):JS.index("if (count) count.textContent =\n    `库内")]
-        paint_at = fn.index("paint({})")
-        await_at = fn.index("await coverUris(titles)")
-        self.assertLess(paint_at, await_at, "媒体库必须先 paint 占位再 await 封面")
+        # 两段式渲染：先 paint(cached) 用已缓存的封面画首帧，缺的再 await coverUris
+        # 局部 patch。Rust 化后缓存封面直接在首帧画出，不再 paint 空占位。
+        paint_at = fn.index("paint(cached)")
+        await_at = fn.index("await coverUris(titles")
+        self.assertLess(paint_at, await_at, "媒体库必须先 paint 首帧再 await 缺封面")
         # 旧的提前 await（paint 之前就转换全部封面）必须消失
         self.assertNotIn("data.covers = await coverUris(titles);\n    if (count)", fn)
 

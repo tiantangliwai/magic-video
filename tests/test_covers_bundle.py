@@ -66,10 +66,15 @@ class BundleIndexTests(unittest.TestCase):
             self.assertNotEqual(str(item.get("source") or ""), "manual", item["file"])
 
     def test_build_dist_ships_the_assets(self):
-        """打包脚本必须把 assets/ 一起带进安装包，否则新装仍然没封面。"""
+        """打包脚本必须把 assets/covers 与 assets/brand 一起带进安装包，否则新装没封面/没图标。
+
+        Rust 构建链（零 Python sidecar）不再用 PyInstaller 的 --add-data，
+        改为 stage_app() 里 copy_tree 把资源收进 build/rust-stage，再由 WiX heat 整目录打包。
+        """
         build = (ROOT / "build_dist.py").read_text(encoding="utf-8")
-        self.assertIn("'assets'", build)
-        self.assertIn("--add-data", build)
+        self.assertIn('copy_tree(covers, STAGE / "assets" / "covers")', build)
+        self.assertIn('copy_tree(brand, STAGE / "assets" / "brand")', build)
+        self.assertIn('"heat.exe"', build)
 
 
 class BundledFallbackTests(IsolatedDbTestCase):

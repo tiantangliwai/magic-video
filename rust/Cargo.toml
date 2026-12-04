@@ -21,7 +21,7 @@ members = [
 [workspace.package]
 # 与 app/__init__.py::__version__ 对齐：MSI MajorUpgrade 按 ProductVersion 判定，
 # Rust 产物若报 0.1.0 会把已装的 0.1.9 当成降级安装而拒绝。
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 license = "MIT"
 publish = false

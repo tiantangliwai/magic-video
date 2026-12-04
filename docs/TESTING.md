@@ -1,7 +1,31 @@
-# 自测与单元测试报告 · v0.1.8
+# 自测与单元测试报告 · v0.1.10
 
-> 执行时间：2026-11-18（v0.1.8 打包门禁）；环境：Windows 10 专业版 / Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157。
+> 最新门禁：2026-12-04（v0.1.10 打包门禁）；环境：Windows 10 专业版 / Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157。
 > 本报告只记录**实际跑过的命令与真实输出**，未实测的能力不会写成「通过」。
+
+---
+
+## 0.0 v0.1.10 发版门禁（2026-12-04）
+
+Rust 全量零 Python 化后首个安装包。触发条件：用户明确要求「打包并覆盖安装」（发版白名单②）。
+
+| 门禁项 | 命令 | 实测结果 |
+|---|---|---|
+| Python 语法 | `.venv\Scripts\python.exe -m compileall -q app tests cli.py build_dist.py dev.py run_tests.py run_changed_tests.py` | 通过 |
+| 前端语法 | `node --check web/app.js` | 通过 |
+| Python 全量 | `.venv\Scripts\python.exe run_tests.py` | **1428 / 1428 全绿**（0 失败 / 0 错误 / 0 跳过，161.27s） |
+| Rust 全量 workspace | `cargo test --workspace --manifest-path rust/Cargo.toml` | 全 crate 0 失败 |
+| 打包链验收 | `python build_dist.py` + `magic-video.exe --selftest` | 见下方产物清单 |
+
+**本轮修复的 5 个迁移期遗留红灯**（日常只跑增量从未覆盖，全量才暴露）：
+
+- `test_load_performance`：媒体库首帧断言由 `paint({})` 更新为 `paint(cached)`（两段式渲染已改为先画缓存封面）。
+- `test_covers_bundle`：打包断言由 PyInstaller 的 `--add-data` 更新为 Rust `stage_app()` 的 `copy_tree(... "assets" ...)` + `heat.exe`。
+- `test_remote_controls`：`remote_status` 断言改指向 `system_api.rs`（Rust 零 Python 后无 `--hidden-import`）。
+- `test_snapshot_card`：`process_status` 加了 `remote_status` 读库，测试补 mock。
+- `test_db_isolation`：`MagicServiceSwitchTests` / `MagicWatchlistTests` 补继承 `IsolatedDbTestCase`（二者本就用 tempfile 隔离）；`TestDatabaseContract` 只读 `data/_test` 是契约本身，加精确豁免。
+
+UI 验收：无鼠标截图 `data/_uicheck/shots/ACCEPT-library.png`、`ACCEPT-posters.png` 确认封面与标题正常。启动优化实测详见 `docs/IMPLEMENTATION_NOTES.md`。
 
 ---
 

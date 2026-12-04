@@ -20,6 +20,8 @@ import unittest
 import unittest.mock as mock
 from pathlib import Path
 
+from tests.base import IsolatedDbTestCase
+
 ROOT = Path(__file__).resolve().parent.parent
 PYD = ROOT / "app" / "magic_service.pyd"
 
@@ -360,8 +362,12 @@ class MagicServiceTests(unittest.TestCase):
             self.assertEqual(_norm(py), _norm(rs))
 
 
-class MagicServiceSwitchTests(unittest.TestCase):
-    """切换层：默认纯 Python、启用 Rust patch。"""
+class MagicServiceSwitchTests(IsolatedDbTestCase):
+    """切换层：默认纯 Python、启用 Rust patch。
+
+    继承隔离基类：_page_e2e_body 自己用 tempfile + mock.patch DB_PATH 建了独立临时库，
+    这里是静态隔离契约的兜底（db_isolation 静态扫描要求碰库类必须继承隔离基类）。
+    """
 
     def test_07_default_no_patch(self):
         for k in list(os.environ):

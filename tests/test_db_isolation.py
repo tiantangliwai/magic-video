@@ -135,6 +135,10 @@ class StaticContractTests(unittest.TestCase):
             for _, items in classes.items()
             for name, bases, _ in items
         }
+        # 精确豁免：这些类虽然出现 sqlite3.connect，但只读固定测试库 data/_test/library.db
+        # （mode=ro，不写真库），是「标准测试库隔离」契约本身，继承 IsolatedDbTestCase
+        # 反而会把 TEST_DB 指到别处、破坏契约。按 (文件, 类名) 白名单，不按整文件放行。
+        read_only_contracts = {("test_test_database.py", "TestDatabaseContract")}
         violations = []
         for path, items in classes.items():
             # 本文件就是验证守卫的，故意调用 sqlite3.connect 正是不变量本身，豁免。
@@ -142,6 +146,8 @@ class StaticContractTests(unittest.TestCase):
                 continue
             for name, bases, node in items:
                 if _inherits_isolated(name, bases_by_class):
+                    continue
+                if (path.name, name) in read_only_contracts:
                     continue
                 for lineno, func in _db_calls(node):
                     violations.append(f"{path.name}:{lineno} {name}.{func}")
