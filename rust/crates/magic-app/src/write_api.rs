@@ -281,6 +281,143 @@ fn clear_scrape_cache(ctx: &WriteCtx) -> Value {
            "stats": magic_service::scrape_cache_stats(&ctx.path, &magic_db::now())})
 }
 
+fn value_text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// None = 前端没传这个字段（不改）；空串是显式清空。
+fn opt_text(args: &[Value], idx: usize) -> Option<String> {
+    match arg(args, idx) {
+        Value::Null => None,
+        v => Some(value_text(Some(v)).trim().to_string()),
+    }
+}
+
+/// 对齐 covers.rename_cover_record：只改 subjects 的展示名，封面文件与 cover_local 不动。
+fn rename_cover_record(db_path: &str, old: &str, new: &str) -> i64 {
+    let old = old.trim();
+    let new = new.trim();
+    if old.is_empty() || new.is_empty() { return 0; }
+    let key = magic_media::covers::norm_key(old);
+    if key == magic_media::covers::norm_key(new) { return 0; }
+    let n = magic_db::row(db_path,
+        "SELECT COUNT(*) AS n FROM subjects \
+         WHERE lower(COALESCE(title_cn,'')) = ? OR lower(COALESCE(title_orig,'')) = ?",
+        &[json!(key), json!(key)])
+        .ok().flatten()
+        .and_then(|r| r.get("n").and_then(|v| v.as_i64()))
+        .unwrap_or(0);
+    if n == 0 { return 0; }
+    let _ = magic_db::execute(db_path,
+        "UPDATE subjects SET title_cn = ?, updated_at = ? \
+         WHERE lower(COALESCE(title_cn,'')) = ? OR lower(COALESCE(title_orig,'')) = ?",
+        &[json!(new), json!(magic_db::now()), json!(key), json!(key)]);
+    n
+}
+
+/// 对齐 Api._sync_media_titles：只改同季、旧展示名精确命中的 media_files。
+/// 命中超过 300 行直接放弃，宁可不同步也不能一次改掉半个库。
+fn sync_media_titles(ctx: &WriteCtx, row: &HashMap<String, Value>, new_name: &str) -> i64 {
+    let new_name = new_name.trim();
+    if new_name.is_empty() { return 0; }
+    let mut olds: Vec<String> = Vec::new();
+    for key in ["title_cn", "title"] {
+        let v = value_text(row.get(key)).trim().to_string();
+        if v.is_empty() || olds.iter().any(|x| x.eq_ignore_ascii_case(&v)) { continue; }
+        olds.push(v);
+    }
+    if olds.is_empty() { return 0; }
+    let season_text = row.get("season_no").map(|v| value_text(Some(v))).unwrap_or_default();
+    let want_season = magic_core::season_key(Some(&season_text));
+    let media = magic_db::rows(&ctx.path,
+        "SELECT id, COALESCE(title_cn, title_guess, filename) AS display_title, season_no \
+         FROM media_files WHERE COALESCE(deleted_at,'') = ''", &[]).unwrap_or_default();
+    let mut hit: Vec<i64> = Vec::new();
+    for old in olds {
+        hit.clear();
+        for m in &media {
+            if !value_text(m.get("display_title")).trim().eq_ignore_ascii_case(&old) { continue; }
+            let s = m.get("season_no").map(|v| value_text(Some(v))).unwrap_or_default();
+            if magic_core::season_key(Some(&s)) != want_season { continue; }
+            if let Some(id) = m.get("id").and_then(|v| v.as_i64()) { hit.push(id); }
+        }
+        if !hit.is_empty() { break; }
+    }
+    if hit.is_empty() || hit.len() > 300 { return 0; }
+    let marks = (0..hit.len()).map(|_| "?").collect::<Vec<_>>().join(",");
+    let mut params = vec![json!(new_name.chars().take(120).collect::<String>())];
+    params.extend(hit.iter().map(|id| json!(id)));
+    let _ = magic_db::execute(&ctx.path,
+        &format!("UPDATE media_files SET title_cn = ?, match_by = 'user' WHERE id IN ({marks})"),
+        &params);
+    hit.len() as i64
+}
+
+/// 对齐 Api.update_watched：行内改名，None=不改，空串=清空中文名。
+/// 改名后写用户词典、迁移封面键、同步同季媒体名；后两步失败不影响改名本身。
+fn update_watched(ctx: &WriteCtx, args: &[Value]) -> Value {
+    let rid = arg(args, 0).as_i64()
+        .or_else(|| arg(args, 0).as_str().and_then(|s| s.parse::<i64>().ok()));
+    let rid = match rid { Some(r) => r, None => return json!({"ok": false, "error": "记录编号无效"}) };
+    let row = match magic_db::row(&ctx.path, "SELECT * FROM watched_list WHERE id = ?", &[json!(rid)]) {
+        Ok(Some(r)) => r,
+        _ => return json!({"ok": false, "error": "记录不存在"}),
+    };
+    let old_title = value_text(row.get("title")).trim().to_string();
+    let old_cn = value_text(row.get("title_cn")).trim().to_string();
+    let title_given = !matches!(arg(args, 1), Value::Null);
+    let cn_given = !matches!(arg(args, 2), Value::Null);
+    let new_title = if title_given {
+        opt_text(args, 1).unwrap_or_default()
+    } else {
+        old_title.clone()
+    };
+    if new_title.is_empty() { return json!({"ok": false, "error": "作品名不能为空"}); }
+    let mut new_cn = if cn_given { opt_text(args, 2).unwrap_or_default() } else { old_cn.clone() };
+    // 旧前端回传的发布组/压制参数串不能进词典，统一当空处理。
+    if !new_cn.is_empty() && magic_text::looks_like_release(&new_cn) { new_cn.clear(); }
+    let match_by = if !title_given && !cn_given {
+        value_text(row.get("match_by"))
+    } else if !new_cn.is_empty() {
+        "user".to_string()
+    } else {
+        "none".to_string()
+    };
+    let cn_sql = if new_cn.is_empty() { Value::Null } else { json!(new_cn.clone()) };
+    let _ = magic_db::execute(&ctx.path,
+        "UPDATE watched_list SET title = ?, title_cn = ?, match_by = ? WHERE id = ?",
+        &[json!(new_title.clone()), cn_sql, json!(match_by), json!(rid)]);
+    let learned = !new_cn.is_empty() && new_cn != new_title;
+    if learned {
+        let _ = magic_db::execute(&ctx.path,
+            "INSERT INTO name_alias(raw_title, title_cn, title_orig, source, verified) \
+             VALUES (?, ?, NULL, 'user', 1) \
+             ON CONFLICT(raw_title) DO UPDATE SET title_cn = excluded.title_cn, \
+             title_orig = excluded.title_orig, source = excluded.source, verified = excluded.verified \
+             WHERE name_alias.source NOT IN ('user', 'manual') OR excluded.source IN ('user', 'manual')",
+            &[json!(new_title.clone()), json!(new_cn.clone())]);
+    }
+    if title_given && new_title != old_title {
+        let _ = rename_cover_record(&ctx.path, &old_title, &new_title);
+    }
+    if !new_cn.is_empty() && !old_cn.is_empty() && new_cn != old_cn {
+        let _ = rename_cover_record(&ctx.path, &old_cn, &new_cn);
+    }
+    let display_new = if new_cn.is_empty() { new_title.clone() } else { new_cn.clone() };
+    let display_old = if old_cn.is_empty() { old_title.clone() } else { old_cn.clone() };
+    let media_updated = if display_new != display_old {
+        sync_media_titles(ctx, &row, &display_new)
+    } else { 0 };
+    let updated = magic_db::row(&ctx.path, "SELECT * FROM watched_list WHERE id = ?", &[json!(rid)])
+        .ok().flatten().map(|r| json!(r)).unwrap_or(Value::Null);
+    json!({"ok": true, "learned": learned, "media_updated": media_updated, "row": updated})
+}
+
 /// 路由：Some((ok, value)) 已处理；None 非本模块。
 pub fn dispatch(ctx: &WriteCtx, name: &str, args: &[Value]) -> Option<(bool, Value)> {
     let result: Result<Value, String> = match name {
@@ -315,6 +452,7 @@ pub fn dispatch(ctx: &WriteCtx, name: &str, args: &[Value]) -> Option<(bool, Val
         "dismiss_continue_watching" => Ok(dismiss_continue(ctx, args)),
         "delete_history_session" => Ok(delete_history_session(ctx, args)),
         "set_watched_season" => Ok(set_watched_season(ctx, args)),
+        "update_watched" => Ok(update_watched(ctx, args)),
         "delete_watched" => Ok(delete_watched(ctx, args)),
         "save_work_meta" => Ok(save_work_meta(ctx, args)),
         "set_episode" => Ok(set_episode(ctx, args)),
@@ -342,5 +480,45 @@ mod tests {
         assert_eq!(bool_arg(&[json!("on")], 0), json!(true));
         assert_eq!(bool_arg(&[json!("false")], 0), json!(false));
         assert_eq!(bool_arg(&[], 0), json!(false));
+    }
+
+    #[test]
+    fn update_watched_renames_and_propagates_to_same_season() {
+        let dir = std::env::temp_dir().join(format!("magic-write-update-watched-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ctx = WriteCtx::new(&dir);
+        let _ = magic_db::init_db(&ctx.path, &crate::config::defaults());
+        for sql in [
+            "DELETE FROM watched_list", "DELETE FROM media_files", "DELETE FROM name_alias",
+        ] {
+            let _ = magic_db::execute(&ctx.path, sql, &[]);
+        }
+        let _ = magic_db::execute(&ctx.path,
+            "INSERT INTO watched_list(raw_text,title,title_cn,season_no,match_by) \
+             VALUES ('old','旧名','旧中文',2,'none')", &[]);
+        let wid = magic_db::row(&ctx.path,
+            "SELECT id FROM watched_list WHERE title='旧名'", &[]).ok().flatten()
+            .and_then(|r| r.get("id").and_then(|v| v.as_i64())).unwrap();
+        let _ = magic_db::execute(&ctx.path,
+            "INSERT INTO media_files(path,filename,title_cn,season_no,status) \
+             VALUES ('D:/t/ep01.mkv','ep01.mkv','旧中文',2,'new')", &[]);
+        let r = update_watched(&ctx, &[json!(wid), json!("新名"), json!("新中文")]);
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["media_updated"], 1);
+        assert_eq!(r["learned"], true);
+        let row = magic_db::row(&ctx.path,
+            "SELECT title,title_cn,match_by FROM watched_list WHERE id=?", &[json!(wid)])
+            .ok().flatten().unwrap();
+        assert_eq!(value_text(row.get("title")), "新名");
+        assert_eq!(value_text(row.get("title_cn")), "新中文");
+        assert_eq!(value_text(row.get("match_by")), "user");
+        let m = magic_db::row(&ctx.path,
+            "SELECT title_cn,match_by FROM media_files WHERE filename='ep01.mkv'", &[])
+            .ok().flatten().unwrap();
+        assert_eq!(value_text(m.get("title_cn")), "新中文");
+        assert_eq!(value_text(m.get("match_by")), "user");
+        let alias = magic_db::row(&ctx.path,
+            "SELECT source FROM name_alias WHERE raw_title='新名'", &[]).ok().flatten().unwrap();
+        assert_eq!(value_text(alias.get("source")), "user");
     }
 }

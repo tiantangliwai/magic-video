@@ -648,3 +648,10 @@ Git Bash 下 `git commit` 用 `-m "..."` 或多次 `-m` 分段；PowerShell here
 ### 19.3 全量首跑的隔离扫描误报
 
 首跑 1121 例 1 失败：`test_db_isolation` 静态扫描把 `test_obsidian.ApiBridgeTests`（继承 `ObsidianTestCase` → `IsolatedDbTestCase`）误判为未隔离。根因是本版新增 `test_panels.ApiBridgeTests` 同名，`bases_by_class` 按类名做 key 被后加载者（`unittest.TestCase`）覆盖。修复：后者改名 `PanelApiBridgeTests`；扫描器补 `test_same_named_classes_agree_on_db_isolation`——同名类对「是否继承隔离基类」必须一致（全都继承或全都不继承放行，一个继承一个不继承才报错）。重跑全量 1122/1122 全绿。
+
+## 20. Rust 改名入口补实现 + API 调用面全量审计（2026-12-04 夜）
+
+- 现象：安装版在「看过的列表」行内改名报「未实现的方法：update_watched」。根因是 Rust 迁移把 `update_watched` 留在任务 57 未完成，只有 `magic-bridge` 白名单列了名字，Rust dispatch 没有分支。
+- 补实现在 `rust/crates/magic-app/src/write_api.rs`：改名写 `watched_list`，用户中文名记 `name_alias(source='user')`，发布组串按空处理；封面键走 `subjects.title_cn` 迁移（文件与 `cover_local` 不动）；媒体库同季同步用改名前的 `title_cn`/`title` 定位，`magic_core::season_key` 折算季号，命中 >300 放弃，写回 `match_by='user'`。Rust 单测新增 `update_watched_renames_and_propagates_to_same_season`。
+- **全量审计**：新增 `tests/test_api_surface_audit.py`，抽取 `web/app.js` 全部 `call('xxx')`（含动态分支三个字面量）与 Rust 源码字符串字面量求差集。修好后仍有 **23 个**调用面未迁移，冻结在 `KNOWN_MISSING`：`cancel_cover_fetch`、`clear_subtitle`、`close_panel`、`delete_local_files`、`export_nfo`、`export_snapshot`、`export_table`、`find_subtitles`、`import_alias_file`、`obsidian_open_folder`、`obsidian_sync`、`open_panel`、`open_snapshot_notes`、`play_embedded`、`play_embedded_path`、`preview_import`、`preview_import_file`、`rematch_all`、`rename_work`、`scan_now`、`select_subtitle`、`start_cover_fetch`、`web_search`。每修好一个必须从清单删除，测试才会通过。
+- 门禁：增量 32/32、magic-app Rust 35 passed / 2 ignored，全绿。未打包、未升版本。
