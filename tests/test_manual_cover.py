@@ -17,6 +17,7 @@ from unittest import mock
 from app import covers
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -322,21 +323,21 @@ class SeasonCoverTests(IsolatedDbTestCase):
 class ManualCoverFrontendTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
         cls.css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
 
     def test_set_cover_button_and_dialog_are_wired(self):
-        for token in ('data-action="set-cover"', "case 'set-cover':",
-                      "coverDialog(", "call('set_cover'", "call('clear_cover'",
-                      "call('choose_image_file')", "addEventListener('paste'",
-                      "readAsDataURL", "setChosen('datauri'", "srcType: 'path'",
-                      "setChosen('url'"):
+        for token in ('action="set-cover"', "data-action={action}",
+                      "openSetCover", "CoverDialog", "call('set_cover'",
+                      "'clear_cover'", "call<any>('choose_image_file')",
+                      "addEventListener('paste'", "readAsDataURL",
+                      "setChosenFn('datauri'", "srcType: 'path'", "setChosenFn('url'"):
             self.assertIn(token, self.js)
         # 剧集墙和看过的列表卡片墙都要能改封面
-        self.assertGreaterEqual(self.js.count('data-action="set-cover"'), 2)
+        self.assertGreaterEqual(self.js.count('action="set-cover"'), 2)
 
     def test_poster_card_still_has_no_play_next_button(self):
-        block = self.js.split("function posterCardHtml(", 1)[1].split("function renderPosterCards", 1)[0]
+        block = self.js.split("export function PosterCard(", 1)[1].split("export function PosterGrid(", 1)[0]
         self.assertNotIn('data-action="play"', block)
         self.assertNotIn(">播放下一集</button>", block)
 

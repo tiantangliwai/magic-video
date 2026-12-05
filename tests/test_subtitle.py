@@ -7,6 +7,7 @@ from pathlib import Path
 import unittest
 
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 
 class SubtitleMatcherTests(IsolatedDbTestCase):
@@ -125,21 +126,21 @@ class SubtitleFrontendContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         root = Path(__file__).resolve().parents[1]
-        cls.js = (root / "web" / "app.js").read_text(encoding="utf-8")
-        cls.html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        cls.js = frontend_js()
+        cls.html = cls.js  # React 源码：两套字幕下拉都是 JSX
 
     def test_two_control_bars_have_subtitle_select(self):
-        self.assertIn('id="topPlayerSubtitle"', self.html)
-        self.assertIn('id="playerSubtitle"', self.html)
+        self.assertIn("className=\"input pbar-subtitle\"", self.js)
+        self.assertIn("className=\"input player-subtitle\"", self.js)
 
     def test_js_scans_and_switches_subtitles(self):
-        self.assertIn("async function refreshSubtitles", self.js)
-        self.assertIn("call('find_subtitles'", self.js)
-        self.assertIn("async function changeSubtitle", self.js)
+        self.assertIn("const refreshSubtitles = useCallback", self.js)
+        self.assertIn("call<any>('find_subtitles'", self.js)
+        self.assertIn("const changeSubtitle = useCallback", self.js)
         self.assertIn("call('select_subtitle'", self.js)
         self.assertIn("call('clear_subtitle'", self.js)
-        self.assertIn("value=\"__off__\"", self.js)
-        self.assertIn("el.id === 'playerSubtitle' || el.id === 'topPlayerSubtitle'", self.js)
+        self.assertIn("value === '__off__'", self.js)
+        self.assertIn("onChange={(e) => void onSubtitleChange(e.target.value)}", self.js)
 
 
 if __name__ == "__main__":

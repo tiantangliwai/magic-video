@@ -23,3 +23,6 @@ config.local.json
 
 # Rust workspace 编译产物（源码与 parity 数据仍入库）
 /rust/target/
+
+# React 工具链依赖（bun.lock 入库锁版本；web/ 构建产物要入库供 Rust 直接承载）
+/node_modules/

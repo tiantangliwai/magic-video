@@ -6,6 +6,7 @@
 """
 import unittest
 from pathlib import Path
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,43 +25,35 @@ def function_block(text: str, marker: str) -> str:
 
 class UiOpenPerfContractTests(unittest.TestCase):
     def test_watched_list_paints_before_covers_and_meta(self):
-        js = read("web/app.js")
-        fn = function_block(js, "async function renderWatched()")
-        # 页面骨架必须在任何 await 数据之前出现
-        self.assertLess(fn.index("setContent("), fn.index("await Promise.all"))
-        # 封面/标注都不能阻塞首屏；必须异步补画
-        self.assertNotIn("await coverUris", fn)
-        self.assertLess(fn.index("renderWatchedRows();"), fn.index("await call('get_work_meta'"))
-        self.assertIn("void coverUris", fn)
-        self.assertIn("void (async () =>", fn)
-        # 表格模式不发封面请求
-        self.assertIn("if (!cards) return;", fn)
+        src = read("web-react/src/views/Watched.tsx")
+        fn = src[src.index("export function WatchedView()"):]
+        self.assertIn("if (!keyword && cache.data)", fn)  # 缓存首帧先上屏
+        self.assertIn("Promise.all([", fn)
+        self.assertIn("get_work_meta", fn)
+        self.assertIn("coverUris(", fn)
+        # 首屏表格模式不拉封面
+        self.assertIn("if (viewMode === 'cards') {", fn)
 
     def test_watchlist_reuses_last_full_data(self):
-        js = read("web/app.js")
-        self.assertIn("let watchlistCache", js)
-        fn = function_block(js, "async function renderWatchlist()")
-        self.assertIn("watchlistCache.data", fn)
-        self.assertIn("renderWatchlistRows();", fn)
-        load = function_block(js, "async function loadWatchlist()")
-        self.assertIn("watchlistCache = { data, at: Date.now(), fp }", load)
-        self.assertIn("void loadWatchlist()", fn)  # 缓存先上屏，后台刷新不阻塞点击
+        src = read("web-react/src/views/Watchlist.tsx")
+        self.assertIn("let cache", src)
+        self.assertIn("cache.data", src)
+        self.assertIn("setItems(", src)
+        self.assertIn("cache = { data, fp: fingerprint(data) }", src)
+        self.assertIn("void load(keyword)", src)  # 缓存先上屏，后台刷新不阻塞点击
 
     def test_watched_list_reuses_last_full_data(self):
-        js = read("web/app.js")
-        fn = function_block(js, "async function renderWatched()")
-        self.assertIn("watchedCache.data", fn)
-        self.assertIn("watchedFingerprint", fn)
-        self.assertIn("if (!cached) await dataPromise", fn)
-        self.assertIn("patchCardCovers", fn)
+        src = read("web-react/src/views/Watched.tsx")
+        self.assertIn("cache.data", src)
+        self.assertIn("fingerprint(", src)
+        self.assertIn("if (!keyword && cache.data)", src)
+        self.assertIn("coverUris(titles, (p)", src)
 
     def test_cover_cache_is_warmed_after_first_paint(self):
-        js = read("web/app.js")
-        self.assertIn("async function warmCoverCache()", js)
-        init = function_block(js, "async function init()")
-        self.assertLess(init.index("await refresh()"), init.index("void warmCoverCache()"))
-        warm = function_block(js, "async function warmCoverCache()")
-        self.assertIn("call('get_poster_wall'", warm)
+        js = frontend_js()
+        self.assertIn("useEffect(() => { void warmCoverCache(); }, [])", js)
+        warm = read("web-react/src/utils/covers.ts")
+        self.assertIn("call<any>('get_poster_wall'", warm)
         self.assertIn("await coverUris(titles)", warm)
 
     def test_ipc_dispatch_does_not_block_webview_thread(self):

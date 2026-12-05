@@ -10,6 +10,7 @@ from pathlib import Path
 from app import db, metadata
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -137,22 +138,20 @@ class WatchedListFrontendTests(unittest.TestCase):
     """前端契约：搜索只局部刷新表格、行内改名直接调用后端。"""
 
     def setUp(self):
-        self.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        self.js = frontend_js()
         self.css = (ROOT / "web/style.css").read_text(encoding="utf-8")
 
     def test_search_box_and_local_refresh_contract(self):
-        for token in ('id="watchedSearch"', "watchedRows", "renderWatchedRows",
-                      "watchedListBody", "get_watched_list', 0"):
+        for token in ('value={keyword}', "get_watched_list', 0", "filtered", "table-wrap"):
             self.assertIn(token, self.js)
         self.assertNotIn("get_watched_list', 500", self.js)
 
     def test_inline_rename_controls_exist(self):
-        for token in ('data-action="edit-watched"', 'data-action="save-watched"',
-                      'data-action="cancel-watched"', "update_watched",
-                      "watchedEditTitle", "watchedEditCn"):
+        for token in ("onDoubleClick", "setEditField('title')", "update_watched",
+                      "onKeyDown", "saveEdit"):
             self.assertIn(token, self.js)
 
     def test_search_input_does_not_rebuild_itself(self):
-        self.assertIn("watchedSearch", self.js)
-        self.assertIn("watchedListBody", self.js)
+        self.assertIn("value={keyword}", self.js)
+        self.assertIn("table-wrap", self.js)
         self.assertIn(".watched-edit", self.css)

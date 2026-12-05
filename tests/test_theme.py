@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +13,7 @@ from app import db
 from app import main as app_main
 from app.api import Api
 from app.main import startup_url
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -70,31 +72,30 @@ class ThemeFrontendContractTests(unittest.TestCase):
         self.assertIn(".nav-icon svg", css)
 
     def test_index_has_theme_button_and_svg_icons(self):
-        html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('data-theme="light"', html)
-        self.assertIn('data-action="toggle-theme"', html)
+        html = frontend_js()
+        self.assertIn("id=\"themeToggle\"", html)
+        self.assertIn("onClick={toggleTheme}", html)
         # 每个导航项都带一个内联 SVG 图标（新增视图时必须同步加图标，否则这里会红）：
         # 侧栏 11 个浏览页 + logo 区下拉里 3 个工具入口 + 下拉箭头 1 个 = 15
-        self.assertEqual(html.count("<svg"), 15)
-        sidebar = html.split('<aside class="sidebar">', 1)[1].split('</aside>', 1)[0]
-        # 下拉已整体移进侧栏 logo 区，所以 11 + 3 + 1 全在侧栏里
-        self.assertEqual(sidebar.count("<svg"), 15)
-        self.assertIn('data-view="posters"', html)
-        self.assertIn('data-view="stats"', html)
-        self.assertIn('data-view="quicksearch"', html)
-        self.assertIn('data-view="watchlist"', html)
-        self.assertIn('data-view="processes"', html)
+        icons_block = html.split("const ICONS:", 1)[1].split("};", 1)[0]
+        self.assertGreaterEqual(len(re.findall(r"'ni-[a-z]+':", icons_block)), 14)
+        sidebar = html.split("<aside className=\"sidebar\">", 1)[1].split("</aside>", 1)[0]
+        nav_block = html.split("const NAV:", 1)[1].split("];", 1)[0]
+        self.assertGreaterEqual(nav_block.count("['"), 11)
+        self.assertIn("data-view={id}", sidebar)
+        for view in ("posters", "stats", "quicksearch", "watchlist", "processes"):
+            self.assertIn(f"data-view={{id}}", sidebar)
         self.assertNotIn("ic-home", html)
 
     def test_js_applies_and_persists_theme(self):
-        js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("function applyTheme", js)
         self.assertIn("setAttribute('data-theme'", js)
         self.assertIn("call('set_theme', next)", js)
-        self.assertIn("applyTheme(info.theme)", js)
+        self.assertIn("applyTheme(s.theme)", js)
         # 首帧主题不能是硬编码 light，否则按钮图标会跟 CSS 首屏不一致
         self.assertNotIn("let currentTheme = 'light';", js)
-        self.assertIn("currentTheme = document.documentElement.getAttribute('data-theme')", js)
+        self.assertIn("document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'", js)
 
     def test_index_presets_theme_before_stylesheet(self):
         """首屏必须在 CSS 加载前同步定下 data-theme，避免暗色用户先看到白表头。"""

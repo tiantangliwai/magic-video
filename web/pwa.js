@@ -1,12 +1,11 @@
 /*!
  * Magic Video · iPhone PWA 桥接层
  *
- * 桌面端 app.js 只认 window.pywebview.api（见 app.js:125-132 的 call()）。
- * 这个文件在浏览器 / PWA 下伪造同名对象，把调用转发到 HTTP /api/bridge，
- * 并对「原生专属」能力做本地降级——从而让 3941 行 app.js 主体零改动复用。
+ * React 前端的 bridge/api.ts 只认 window.pywebview.api；这个文件在浏览器 / PWA 下
+ * 伪造同名对象，把调用转发到 HTTP /api/bridge，并对「原生专属」能力做本地降级。
  *
- * 必须在 app.js 之前同步加载（index.html 中用普通 <script>，无 defer/async）：
- * app.js:3941 在 apiReady() 为真时立即 init()，所以这里要同步把 api 建好。
+ * 必须在 React 入口模块之前同步加载（index.html 中用普通 <script>，无 defer/async）：
+ * bridge/api.ts 的 call() 会在首次调用时等待 window.pywebview.api，所以这里要同步建好。
  *
  * token 存储：iOS「添加到主屏幕」从主屏图标冷启动会丢掉 URL 的 ?token=，
  * 且 sessionStorage 在新会话里是空的——所以必须持久化到 localStorage，
@@ -229,7 +228,6 @@
     });
   }
 
-  // app.js 监听 pywebviewready；这里 api 已同步建好，app.js:3941 会立即 init()。
-  // 仍然派发一次以兼容只在事件里初始化的版本（init 有 inited 幂等守卫，重复无害）。
+  // React 外壳通过 bridge/api.ts 取 api；这里仍派发一次事件，兼容旧 bridge 契约。
   window.dispatchEvent(new Event('pywebviewready'));
 })();

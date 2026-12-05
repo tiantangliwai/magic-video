@@ -13,6 +13,7 @@ from unittest import mock
 from app import config, db, file_ops, library_tree, metadata, scanner
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -351,21 +352,20 @@ class FrontendContractTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
         cls.css = (ROOT / "web/style.css").read_text(encoding="utf-8")
         cls.api_src = (ROOT / "app/api.py").read_text(encoding="utf-8")
 
     def test_manual_delete_entries_exist(self):
-        for token in ("confirmDialog(", "confirmAndDeleteLocalFiles(",
-                      "data-action=\"delete-history\"", "data-action=\"delete-local-file\"",
-                      "data-action=\"delete-series-files\"",
-                      "call('delete_history_session'", "call('get_delete_candidates'",
-                      "call('delete_local_files'", "get_history", "all_done"):
+        for token in ("dialogs.confirm(", "const deleteLocal = async (id: any)",
+                      "call('delete_history_session'", "call<any>('get_delete_candidates'",
+                      "call('delete_local_files'", "action=\"delete-series-files\"",
+                      "get_history", "all_done"):
             self.assertIn(token, self.js, token)
 
     def test_confirmation_lists_paths_and_warns(self):
         self.assertIn("⚠️ 此操作非常危险，可能导致不可逆的数据丢失！", self.js)
-        self.assertIn("items: usable.map(f => f.path)", self.js)
+        self.assertIn("items: usable.map((f: any) => f.path)", self.js)
         self.assertIn("观看进度、历史记录、看过的列表和媒体库记录会全部保留", self.js)
 
     def test_modal_is_styled_for_both_themes(self):

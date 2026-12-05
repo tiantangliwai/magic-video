@@ -10,6 +10,7 @@ from unittest import mock
 from app import embedded_player, theme_native
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
 
@@ -129,7 +130,7 @@ class ThemeFrontendWiringTests(unittest.TestCase):
         self.assertIn("::-webkit-scrollbar-thumb", css)
 
     def test_js_syncs_native_theme_on_startup(self):
-        js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("call('sync_native_theme')", js)
 
     def test_api_declares_native_bridge(self):

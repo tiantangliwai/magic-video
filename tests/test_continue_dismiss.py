@@ -12,6 +12,7 @@ from unittest import mock
 from app import db
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -167,11 +168,11 @@ class FrontendContractTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
 
     def test_dismiss_button_and_handler_exist(self):
-        self.assertIn('data-action="dismiss-continue"', self.js)
-        self.assertIn("case 'dismiss-continue'", self.js)
+        self.assertIn('action="dismiss-continue"', self.js)
+        self.assertIn("const dismiss = async () =>", self.js)
         self.assertIn("'dismiss_continue_watching'", self.js)
 
     def test_hints_explain_soft_delete_and_history_dedup(self):

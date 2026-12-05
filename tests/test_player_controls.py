@@ -12,6 +12,7 @@ from unittest import mock
 from app import db, potplayer
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -287,24 +288,25 @@ class FrontendContractTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
+        cls.html = cls.js  # React 源码：按钮与 select 都是 JSX，不在构建产物里
         cls.css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
 
     def test_all_control_buttons_exist(self):
-        for action in ("player-play-pause", "player-stop", "player-prev",
-                       "player-next", "player-fast-forward", "player-fullscreen"):
-            self.assertIn(f'data-action="{action}"', self.html, action)
+        for token in ("playerControl('play_pause')", "playerControl('stop')",
+                      "playerAdjacent('prev')", "playerAdjacent('next')",
+                      "playerFastForward()", "toggleStageZoom"):
+            self.assertIn(token, self.js, token)
 
     def test_speed_dropdown_has_required_presets(self):
         for value in ("1", "1.25", "1.5", "2"):
-            self.assertIn(f'<option value="{value}">', self.html, value)
-        self.assertIn("id=\"playerSpeed\"", self.html)
+            self.assertIn(f'<option value="{value}">', self.js, value)
+        self.assertIn('aria-label="播放倍速"', self.js)
 
     def test_controls_are_outside_native_window_rect(self):
         # 控制条必须是 #playerHost 之外的兄弟节点，否则会被原生子窗口盖住
-        self.assertLess(self.html.index('id="playerHost"'),
-                        self.html.index('class="player-controls"'))
+        self.assertLess(self.js.index('id="playerHost"'),
+                        self.js.index('<div className="player-controls">'))
         self.assertIn(".player-controls {", self.css)
         self.assertIn(".player-controls-side.right", self.css)
         self.assertIn(".player-stage.stage-zoom", self.css)
@@ -320,11 +322,12 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn(".player-speed { width: auto; min-width: 108px; min-height: 40px;", self.css)
 
     def test_js_wires_controls_and_settings(self):
-        for needle in ("function playerControl(", "function playerAdjacent(",
-                       "function playerFastForward(", "function setPlayerSpeed(",
-                       "function toggleStageZoom(", "case 'player-play-pause'",
-                       "case 'player-fast-forward'", "case 'player-fullscreen'",
-                       "call('player_fast_forward', 85)", "el.id === 'playerSpeed'",
+        for needle in ("const playerControl = useCallback", "const playerAdjacent = useCallback",
+                       "const playerFastForward = useCallback", "const setSpeedAll",
+                       "const toggleStageZoom = useCallback", "playerControl('play_pause')",
+                       "playerFastForward()", "toggleStageZoom",
+                       "call<any>('player_fast_forward', 85)",
+                       "onChange={(e) => void setSpeedAll(e.target.value)}",
                        "'pot_key_faster'", "'pot_speed_step'"):
             self.assertIn(needle, self.js, needle)
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from app import db
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -68,33 +69,29 @@ class WatchedSeasonApiTests(IsolatedDbTestCase):
 class WatchedSeasonFrontendTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
 
     def test_season_cell_is_double_click_editable(self):
-        self.assertIn('data-field="season_no"', self.js)
+        self.assertIn("setEditField('season_no')", self.js)
         self.assertIn("双击修改第几季", self.js)
 
     def test_edit_state_is_field_aware(self):
-        for token in ("watchedEditField = 'title'", "watchedEditSeason",
-                      "watchedEditField === 'season_no'",
-                      "call('set_watched_season'", "'set_watched_season'"):
+        for token in ("useState<'title' | 'season_no'>('title')", "editField === 'season_no'",
+                      "call<any>('set_watched_season'", "'set_watched_season'"):
             self.assertIn(token, self.js)
 
     def test_dblclick_and_autosave_cover_season_input(self):
-        dbl = self.js.split("document.addEventListener('dblclick'", 1)[1].split("});", 1)[0]
-        self.assertIn("season_no", dbl)
-        self.assertIn("watchedEditSeason", dbl)
-        focusout = self.js.split("document.addEventListener('focusout'", 1)[1].split("});", 1)[0]
-        # keydown 有多个（含弹窗内的），取真正带编辑白名单的那一段
-        keydown = self.js.split("// 改名行内编辑：Enter 保存、Esc 取消", 1)[1].split("});", 1)[0]
-        self.assertIn("watchedEditSeason", focusout)
-        self.assertIn("watchedEditSeason", keydown)
+        self.assertIn("onDoubleClick", self.js)
+        self.assertIn("onKeyDown", self.js)
+        self.assertIn("onBlur={(e) =>", self.js)
+        self.assertIn("setEditField('season_no')", self.js)
+        self.assertIn("saveEdit(", self.js)
 
     def test_title_edit_contract_still_intact(self):
         # 改名入口与隐藏中文名域不能被季数编辑改动破坏
-        self.assertIn('type="hidden" id="watchedEditCn"', self.js)
-        self.assertIn("titleEl.value, cnEl.value", self.js)
-        self.assertIn("case 'edit-watched':", self.js)
+        self.assertIn('<input type="hidden"', self.js)
+        self.assertIn("saveEdit(num(r.id), title, cn", self.js)
+        self.assertIn("update_watched", self.js)
 
     def test_hint_mentions_season_double_click(self):
         self.assertIn('双击「季」这一格改第几季', self.js)

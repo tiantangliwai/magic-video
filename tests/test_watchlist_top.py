@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app import api, db
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "web" / "app.js"
@@ -79,10 +80,10 @@ class WatchlistTopTests(IsolatedDbTestCase):
 
 class WatchlistAlignFrontendTests(unittest.TestCase):
     def test_top_button_uses_icon_class(self):
-        js = APP_JS.read_text(encoding="utf-8")
-        self.assertIn('data-action="watchlist-top"', js)
+        js = frontend_js()
+        self.assertIn("op('watchlist_top', r.id)", js)
         self.assertIn("btn-icon", js)
-        self.assertIn("case 'watchlist-top'", js)
+        self.assertIn("⇈ 一下移到同栏最上面", js)
 
     def test_ops_css_aligns_and_wraps_buttons(self):
         css = STYLE_CSS.read_text(encoding="utf-8")
@@ -91,7 +92,7 @@ class WatchlistAlignFrontendTests(unittest.TestCase):
         self.assertIn("justify-content: flex-end", css)
 
     def test_hint_mentions_top_button(self):
-        js = APP_JS.read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("⇈ 一下移到同栏最上面", js)
 
 

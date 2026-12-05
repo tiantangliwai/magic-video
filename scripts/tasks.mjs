@@ -157,11 +157,20 @@ async function testApp(argv) {
   });
 }
 
+// React 前端源码检查与构建：入口统一收在 tasks.mjs，bun run web:check / web:build 只做转发。
+async function webCheck() {
+  await run("bunx", ["tsc", "-p", path.join(ROOT, "web-react", "tsconfig.json")]);
+}
+
+async function webBuild() {
+  await run("bunx", ["vite", "build", "--config", path.join(ROOT, "web-react", "vite.config.ts")]);
+}
+
 async function check() {
   const py = findPython();
   const rootPy = readdirSync(ROOT).filter((name) => name.endsWith(".py"));
   await run(py, ["-m", "compileall", "-q", path.join(ROOT, "app"), path.join(ROOT, "tests"), ...rootPy]);
-  await run("node", ["--check", path.join(ROOT, "web", "app.js")]);
+  await webCheck();
 }
 
 async function selftest(argv) {
@@ -195,7 +204,9 @@ function help() {
   bun run test                 增量单测（可追加 --list / --module tests.test_x）
   bun run test:db              从正库只读快照同步标准测试库 data/_test（含封面）
   bun run test:app             用标准测试库启动主程序做 UI 检查（正库零写入）
-  bun run check                compileall + node --check
+  bun run web:check            React/TypeScript 类型检查
+  bun run web:build            构建 React 前端到 web/（构建产物随包分发）
+  bun run check                compileall + TypeScript 类型检查
   bun run selftest             对构建产物跑 --selftest
   bun run restore -- --dry-run 预览从 11/19 备份恢复被污染的业务表（不写库）
   bun run restore              事务恢复 watched_list / media_files / 进度 / 会话 / 目录
@@ -220,6 +231,8 @@ if (!command || command === "--help" || command === "-h" || command === "help") 
     test,
     "test:db": testData,
     "test:app": testApp,
+    "web:check": webCheck,
+    "web:build": webBuild,
     check,
     selftest,
     restore: () => run(process.execPath, ["scripts/restore.mjs", ...args]),

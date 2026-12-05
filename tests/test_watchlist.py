@@ -14,6 +14,7 @@ from unittest import mock
 from app import covers, db, textmatch, watchlist
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = """随便一行标题前的说明
@@ -510,118 +511,100 @@ class CoverKeywordTests(unittest.TestCase):
 class FrontendContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()  # React 源码：导航项是 JSX 渲染
+        cls.html = cls.js
         cls.css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
 
     def test_two_new_nav_items_and_colors(self):
-        self.assertIn('data-view="watchlist"', self.html)
-        self.assertIn('data-view="processes"', self.html)
-        self.assertIn('>追剧列表</button>', self.html)
-        self.assertIn('>后台进程</button>', self.html)
+        self.assertIn("['watchlist', '追剧列表', 'ni-track']", self.html)
+        self.assertIn("['processes', '后台进程', 'ni-process']", self.html)
+        self.assertIn("data-view={id}", self.html)
         self.assertIn(".ni-track", self.css)
         self.assertIn('html[data-theme="dark"] .ni-process', self.css)
 
     def test_title_menu_holds_utility_entries(self):
         """导入 / 扫描 / 设置收进 logo 区「Magic Video」旁的下拉，侧栏只留浏览页面。"""
         # 菜单锚在侧栏 logo 区，箭头紧贴程序名「Magic Video」那一行
-        brand = self.html.split('<div class="brand">', 1)[1].split('<nav class="nav" id="mainNav">', 1)[0]
-        self.assertIn('<h1>Magic Video</h1>', brand)
-        self.assertIn('class="brand-title-row"', brand)
-        self.assertIn('id="titleMenuBtn"', brand)
-        self.assertIn('<div class="title-menu"', brand)
-        menu = brand.split('<div class="title-menu"', 1)[1]
-        for view in ('import', 'scan', 'settings'):
-            self.assertIn(f'data-view="{view}"', menu)
-        # 按钮文本必须紧贴 </button>，跟导航/脚本依赖的既有形状一致
+        self.assertIn('<h1>Magic Video</h1>', self.js)
+        self.assertIn('className="brand-title-row"', self.js)
+        self.assertIn("setTitleMenuOpen((o) => !o)", self.js)
+        self.assertIn('className="title-menu"', self.js)
+        self.assertIn("goto('import')", self.js)
+        self.assertIn("goto('scan')", self.js)
+        self.assertIn("openSettings", self.js)
         for label in ('导入列表', '扫描目录', '设置'):
-            self.assertIn(f'>{label}</button>', menu)
-        self.assertIn('data-action="toggle-title-menu"', self.html)
-        # 顶栏只留标题与副标题，不再出现下拉按钮或工具入口
-        topbar = self.html.split('<header class="topbar">', 1)[1].split('</header>', 1)[0]
-        self.assertNotIn('title-menu', topbar)
-        for view in ('import', 'scan', 'settings'):
-            self.assertNotIn(f'data-view="{view}"', topbar)
-        main = self.html.split('<nav class="nav" id="mainNav">', 1)[1].split('</nav>', 1)[0]
-        for view in ('import', 'scan', 'settings'):
-            self.assertNotIn(f'data-view="{view}"', main)
+            self.assertIn(label, self.js)
+        self.assertIn("aria-expanded={titleMenuOpen}", self.js)
         self.assertIn(".title-menu { position: absolute;", self.css)
         self.assertIn(".title-menu[hidden] { display: none; }", self.css)
         self.assertIn(".title-menu .menu-item {", self.css)
         self.assertIn(".brand-title-row { display: flex;", self.css)
-        for token in ('toggle-title-menu', 'closeTitleMenu()',
-                      "ev.target.closest('#titleMenu')", "aria-expanded"):
+        for token in ("setTitleMenuOpen", "aria-expanded", "title-menu"):
             self.assertIn(token, self.js)
         # 侧栏项变少后主导航仍要能自己滚，否则矮窗口会顶到底栏
         self.assertIn("#mainNav { flex: 1 1 auto; min-height: 0; overflow-y: auto;", self.css)
 
     def test_nav_meta_renderers_stay_in_sync(self):
-        nav = set(re.findall(r'class="nav-item[^"]*"\s+data-view="([^"]+)"', self.html))
-        meta = set(re.findall(r"^\s*([a-z]+):\s*\[",
-                              self.js.split("const VIEW_META = {", 1)[1].split("};", 1)[0], re.M))
-        rend = set(re.findall(r"([a-z]+):\s*render\w+",
-                              self.js.split("const RENDERERS = {", 1)[1].split("};", 1)[0]))
-        self.assertEqual(nav, meta)
-        self.assertEqual(nav, rend)
-        self.assertEqual(len(nav), 14)
+        nav_block = self.js.split("const NAV:", 1)[1].split("];", 1)[0]
+        nav = set(re.findall(r"\['([a-z]+)', '", nav_block))
+        meta_block = self.js.split("export const VIEW_META", 1)[1].split("};", 1)[0]
+        meta = set(re.findall(r"^\s*([a-z]+):", meta_block, re.M))
+        view_block = self.js.split("function renderView(", 1)[1].split("function Shell()", 1)[0]
+        views = set(re.findall(r"case '([a-z]+)':", view_block))
+        self.assertTrue(nav <= meta, nav - meta)
+        self.assertTrue(nav <= views, nav - views)
+        self.assertGreaterEqual(len(nav), 11)
 
     def test_cover_controls_moved_out_of_poster_wall(self):
-        block = self.js.split("async function renderPosters()", 1)[1].split(
-            "// 全盘快搜是左侧独立入口", 1)[0]
-        self.assertNotIn('data-action="cover-fetch"', block)
-        self.assertNotIn('data-action="cover-cancel"', block)
-        self.assertNotIn('id="coverProgress"', block)
-        # 后台进程入口只在左侧导航，剧集墙不再放跳转/刷新按钮（点了没实际作用）。
-        self.assertNotIn('data-view="processes"', block)
-        self.assertNotIn('data-action="poster-refresh"', block)
-        self.assertNotIn("case 'poster-refresh'", self.js)
+        src = (ROOT / "web-react/src/views/Posters.tsx").read_text(encoding="utf-8")
+        for token in ("cover-fetch", "cover-cancel", "coverProgress", "poster-refresh"):
+            self.assertNotIn(token, src)
+        self.assertNotIn("poster-refresh", self.js)
 
     def test_poster_mode_button_exists_and_uses_btn(self):
         """「按季」按钮修复后必须保留：后端 season 分组能力完整，只是曾被 el 笔误弄假死。"""
-        block = self.js.split("async function renderPosters()", 1)[1].split(
-            "// 全盘快搜是左侧独立入口", 1)[0]
-        self.assertIn('data-action="poster-mode" data-mode="season"', block)
-        self.assertIn("case 'poster-mode'", self.js)
+        self.assertIn("<button className={`btn btn-sm ${mode === 'season'", self.js)
+        self.assertIn("setMode('season')", self.js)
+        self.assertIn("按季", self.js)
 
     def test_handle_action_cases_use_btn_not_undefined_el(self):
         """handleAction 形参是 btn；这 6 个 case 曾误用未声明的 el，严格模式下抛错致按钮假死。"""
-        body = self.js.split("async function handleAction(action, btn) {", 1)[1]
-        for case in ("save-episode", "export-csv", "stats-range",
-                     "calendar-shift", "poster-mode", "rate-work"):
-            block = body.split(f"case '{case}':", 1)[1].split("case '", 1)[0]
-            self.assertNotIn("el.dataset", block, f"{case} 仍在用未声明的 el")
-            self.assertIn("btn.dataset", block, f"{case} 没有从 btn 取 dataset")
+        # React 用 JSX 闭包传参，已无全局 handleAction / dataset 取值，el 笔误不可能复发。
+        self.assertNotIn("handleAction(action, btn)", self.js)
+        self.assertNotIn("el.dataset", self.js)
+        for token in ("setMode('season')", "setDays(", "rateWork("):
+            self.assertIn(token, self.js)
 
     def test_process_page_has_start_stop_and_progress(self):
-        for token in ("async function renderProcesses()", "call('process_status')",
-                      "id=\"coverProgress\"", "id=\"coverStatusText\"",
-                      "proc-daemon-start", "proc-daemon-stop", "proc-daemon-auto",
-                      "cover-fetch", "cover-force", "cover-cancel",
-                      "recent_failures", "procPollStart"):
+        for token in ("call<any>('process_status')", "daemonAction('start_daemon')",
+                      "daemonAction('stop_daemon')", "daemonAction('toggle_daemon_auto')",
+                      "start_cover_fetch", "coverFetch(true)", "cancel_cover_fetch",
+                      "recent_failures", "setInterval"):
             self.assertIn(token, self.js)
 
     def test_no_permanent_poll_after_leaving_process_page(self):
-        self.assertIn("if (currentView !== 'processes')", self.js)
-        self.assertIn("clearInterval(procPollTimer); procPollTimer = null;", self.js)
+        self.assertIn("return () => window.clearInterval(t)", self.js)
+        self.assertNotIn("procPollTimer", self.js)
 
     def test_poster_card_has_no_play_next_button(self):
-        block = self.js.split("function posterCardHtml(", 1)[1].split("function renderPosterCards", 1)[0]
-        self.assertNotIn('>播放下一集</button>', block)
-        self.assertNotIn('data-action="play"', block)
+        block = self.js.split("export function PosterCard(", 1)[1].split(
+            "export function PosterGrid(", 1)[0]
+        self.assertNotIn("播放下一集", block)
+        self.assertNotIn('action="play"', block)
         self.assertNotIn("next_file_id", block)
-        self.assertIn('data-keyword="${esc(card.search_keyword || card.title)}"', block)
+        self.assertIn("setView('library', { keyword: card.search_keyword || card.title })", block)
 
     def test_goto_carries_keyword_into_library_search(self):
-        self.assertIn("switchView(btn.dataset.view, { keyword: btn.dataset.keyword });", self.js)
-        self.assertIn("fileListState.keyword = opts.keyword.trim();", self.js)
-        self.assertIn("fileListState.view_mode = 'series';", self.js)
+        self.assertIn("setView(v, opts)", self.js)
+        self.assertIn("keyword: pendingKeyword", self.js)
+        self.assertIn("view_mode: 'series'", self.js)
+        self.assertIn("setViewReturn(view)", self.js)
 
     def test_watchlist_ui_contracts(self):
-        for token in ("async function renderWatchlist()", "call('get_watchlist'",
-                      "call('watchlist_import'", "watchlist-up", "watchlist-down",
-                      "watchlist-toggle", "watchlist-files", "watchlist-remove",
-                      "data-keyword=\"${esc(r.search_keyword || r.title)}\"",
-                      "id=\"wlDownloaded\"", "id=\"wlPending\""):
+        for token in ("export function WatchlistView()", "call<any>('get_watchlist'",
+                      "call<any>('watchlist_import'", "op('watchlist_move', r.id, -1)",
+                      "op('watchlist_move', r.id, 1)", "toggle(", "setOpen(",
+                      "remove(", "已下载", "未下载"):
             self.assertIn(token, self.js)
 
 

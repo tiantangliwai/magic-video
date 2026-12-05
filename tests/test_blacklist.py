@@ -12,6 +12,7 @@ from unittest import mock
 
 from app import api, blacklist, db, library_tree
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "web" / "app.js"
@@ -161,19 +162,19 @@ class BlacklistApiTests(IsolatedDbTestCase):
 
 class BlacklistFrontendTests(unittest.TestCase):
     def test_settings_page_has_blacklist_editor_and_switch(self):
-        js = APP_JS.read_text(encoding="utf-8")
-        self.assertIn("set-video_blacklist", js)
-        self.assertIn("switchHtml('blacklist_enabled'", js)
+        js = frontend_js()
+        self.assertIn("set('video_blacklist', e.target.value)", js)
+        self.assertIn("sw('blacklist_enabled',", js)
         self.assertIn("'video_blacklist'", js)
 
     def test_cover_uri_is_fetched_through_cache_helper(self):
-        js = APP_JS.read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("coverUris(", js)
         # 只允许 coverUris() 内部直接调后端的 cover_data_uris，其它视图统一走缓存
-        self.assertEqual(js.count("call('cover_data_uris'"), 1)
+        self.assertEqual(js.count("call<Record<string, string>>('cover_data_uris'"), 1)
 
     def test_blacklist_card_states_it_does_not_delete(self):
-        js = APP_JS.read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("不删本地文件", js)
         self.assertIn("不删追剧清单条目", js)
 
@@ -492,10 +493,10 @@ class PathBlacklistApiTests(IsolatedDbTestCase):
 
 class PathBlacklistFrontendTests(unittest.TestCase):
     def test_settings_page_has_path_editor_and_save_key(self):
-        js = APP_JS.read_text(encoding="utf-8")
-        self.assertIn("set-video_blacklist_paths", js)
+        js = frontend_js()
+        self.assertIn("set('video_blacklist_paths'", js)
         self.assertIn("'video_blacklist_paths'", js)
-        self.assertIn("s.video_blacklist_paths", js)
+        self.assertIn("get('video_blacklist_paths', '')", js)
 
 
 if __name__ == "__main__":

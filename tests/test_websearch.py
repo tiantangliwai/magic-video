@@ -14,6 +14,7 @@ from urllib.parse import quote
 from app import db, websearch
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "web/app.js"
@@ -212,18 +213,18 @@ class ApiTests(IsolatedDbTestCase):
 class FrontendContractTests(unittest.TestCase):
 
     def setUp(self):
-        self.js = APP_JS.read_text(encoding="utf-8")
-        self.html = INDEX_HTML.read_text(encoding="utf-8")
+        self.js = frontend_js()
+        self.html = self.js  # React 源码：导航与视图都是 JSX
 
     def test_view_is_registered_in_all_three_places(self):
-        self.assertIn('data-view="websearch"', self.html)
+        self.assertIn("['websearch', '网页搜索', 'ni-web']", self.html)
         self.assertIn("websearch: ['网页搜索'", self.js)
-        self.assertIn("websearch: renderWebSearch", self.js)
-        self.assertIn("async function renderWebSearch()", self.js)
+        self.assertIn("case 'websearch': return <WebSearchView />", self.js)
+        self.assertIn("export function WebSearchView()", self.js)
 
     def test_actions_are_wired(self):
-        for token in ("case 'web-search'", "case 'web-filter'", "case 'web-link'",
-                      "case 'web-open'", "call('web_search'", "call('open_url'"):
+        for token in ("search()", "setSource", "webLink('agedm')",
+                      "call<any>('web_search'", "call('open_url'"):
             self.assertIn(token, self.js, token)
 
     def test_source_badge_is_rendered_per_card(self):
@@ -232,13 +233,12 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("poster-tag", self.js)
 
     def test_enter_key_triggers_search(self):
-        block = self.js.split("document.addEventListener('keydown'", 1)[1]
-        self.assertIn("ev.target.id === 'webSearch'", block)
-        self.assertIn("data-action=\"web-search\"", self.js)
+        self.assertIn("onKeyDown={(e) => { if (e.key === 'Enter') void search(); }}", self.js)
+        self.assertIn("getElementById('webSearchInput')", self.js)
 
     def test_failed_parse_still_offers_site_search_buttons(self):
-        self.assertIn('data-action="web-link" data-source="agedm"', self.js)
-        self.assertIn('data-action="web-link" data-source="seeduck"', self.js)
+        self.assertIn("webLink('agedm')", self.js)
+        self.assertIn("webLink('seeduck')", self.js)
 
 
 if __name__ == "__main__":

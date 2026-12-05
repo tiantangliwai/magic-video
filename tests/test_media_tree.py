@@ -12,6 +12,7 @@ from app import db, potplayer
 from app.scanner import parse_filename
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -331,12 +332,12 @@ class FrontendTreeTests(unittest.TestCase):
     """前端契约：三种视图可切换，树节点可折叠，叶子仍可点击播放。"""
 
     def setUp(self):
-        self.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        self.js = frontend_js()
         self.css = (ROOT / "web/style.css").read_text(encoding="utf-8")
 
     def test_view_mode_switch_and_tree_api_are_wired(self):
-        for token in ("get_media_tree", 'id="fileViewMode"', "fileViewModeHandler",
-                      "view_mode", "tree-toggle", "treeNodeHtml", "fileListRows("):
+        for token in ("get_media_tree", 'value={s.view_mode}', "view_mode",
+                      "tree-caret", "function TreeNode", "function FileRow", "setOpen(new Set())"):
             self.assertIn(token, self.js)
 
     def test_tree_styles_exist(self):

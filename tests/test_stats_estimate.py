@@ -8,6 +8,7 @@ from pathlib import Path
 from app import db
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -81,16 +82,16 @@ class StatsEstimateTests(IsolatedDbTestCase):
 
 class ReportNamingTests(unittest.TestCase):
     def test_navigation_and_heading_use_new_name(self):
-        js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-        html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        js = frontend_js()
+        html = (ROOT / "web-react/src/App.tsx").read_text(encoding="utf-8")
         self.assertIn("stats: ['观影报告'", js)
         self.assertIn("<h3>观影报告</h3>", js)
-        self.assertIn("</svg></span>观影报告</button>", html)
+        self.assertIn("['stats', '观影报告', 'ni-stats']", html)
         self.assertNotIn("看片统计", js)
         self.assertNotIn("看片统计", html)
 
     def test_frontend_marks_estimates(self):
-        js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("num(d.estimated)", js)
         self.assertIn("num(hit.estimated)", js)
         self.assertIn("num(w.estimated)", js)

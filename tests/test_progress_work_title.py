@@ -13,9 +13,10 @@ from app import api as api_mod
 from app import db
 from app.api import Api, _work_titles_from_tree
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_JS = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+APP_JS = frontend_js()
 STYLE_CSS = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
 
 
@@ -92,18 +93,16 @@ class ProgressWorkTitleFrontendTests(unittest.TestCase):
     """前端契约：两处进度项都渲染作品名，且仅当与单集名不同时出现。"""
 
     def test_progress_item_renders_work_line(self):
-        block = APP_JS.split("function progressItem(r, actions) {", 1)[1].split(
-            "function statsBlock(s)", 1)[0]
+        block = APP_JS.split("export function ProgressItem(", 1)[1].split(
+            "export function StatsBlock(", 1)[0]
         self.assertIn('const work = String(r.work_title', block)
         self.assertIn('work && work !== name', block)
-        self.assertIn('class="work-name"', block)
-        self.assertIn("${workLine}", block)
+        self.assertIn('className="work-name"', block)
 
     def test_completed_card_renders_work_line(self):
-        block = APP_JS.split("done.length ? done.map(r => {", 1)[1].split(".join('')", 1)[0]
+        block = APP_JS.split("done.length ? done.map((r, i) => {", 1)[1]
         self.assertIn('const work = String(r.work_title', block)
-        self.assertIn('class="work-name"', block)
-        self.assertIn("${workLine}", block)
+        self.assertIn('className="work-name"', block)
 
     def test_work_name_css_exists(self):
         self.assertIn(".item .work-name", STYLE_CSS)

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from app.api import Api
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "web" / "app.js"
@@ -59,40 +60,29 @@ class SnapshotApiTests(unittest.TestCase):
 class SnapshotCardFrontendTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = frontend_js()
 
     def test_processes_page_has_snapshot_card(self):
-        block = self.js.split("async function renderProcesses()", 1)[1].split(
-            "const RENDERERS =", 1)[0]
-        self.assertIn("Obsidian 积累快照", block)
-        for field in ("procSnapState", "procSnapCounts", "procSnapLatest", "procSnapNotes",
-                      "procSnapResult"):
-            self.assertIn(field, block)
-        self.assertIn('data-action="snapshot-export"', block)
-        self.assertIn('data-action="snapshot-open"', block)
-        self.assertIn("不是定时任务", block)
+        self.assertIn("Obsidian 积累快照", self.js)
+        for field in ("snapshot()", "snapCounts", "snap.latest", "open_snapshot_notes"):
+            self.assertIn(field, self.js)
+        self.assertIn("call<any>('export_snapshot')", self.js)
+        self.assertIn("不是定时任务", self.js)
 
     def test_status_refresh_accepts_snapshot_field(self):
-        block = self.js.split("async function loadProcessStatus()", 1)[1].split(
-            "async function renderProcesses()", 1)[0]
-        self.assertIn("st.snapshot", block)
-        self.assertIn("snapshot: st.snapshot", block)
-        render = self.js.split("function renderSnapshotStatus(snap)", 1)[1].split(
-            "function renderProcessStatus()", 1)[0]
-        self.assertIn("watched_works", render)
-        self.assertIn("unseen_works", render)
-        self.assertIn("snap.latest", render)
+        self.assertIn("snapshot: s.snapshot || {}", self.js)
+        for token in ("snapCounts.watched_works", "snapCounts.unseen_works", "snap.latest"):
+            self.assertIn(token, self.js)
 
     def test_export_handler_disables_only_its_own_button(self):
-        block = self.js.split("case 'snapshot-export':", 1)[1].split(
-            "case 'snapshot-open':", 1)[0]
-        self.assertIn("call('export_snapshot')", block)
-        self.assertIn("procSnapExport", block)
-        self.assertIn("disabled = true", block)
-        self.assertIn("finally", block)
-        self.assertIn("loadProcessStatus()", block)
-        opened = self.js.split("case 'snapshot-open':", 1)[1].split("case 'proc-daemon-start':", 1)[0]
-        self.assertIn("call('open_snapshot_notes')", opened)
+        self.assertIn("const snapshot = async () =>", self.js)
+        self.assertIn("call<any>('export_snapshot')", self.js)
+        self.assertIn("disabled={!!c.running}", self.js)
+        export_fn = self.js.split("const snapshot = async () =>", 1)[1].split("  };", 1)[0]
+        self.assertIn("export_snapshot", export_fn)
+        self.assertIn("setSnapResult", export_fn)
+        self.assertIn("load()", export_fn)
+        self.assertIn("open_snapshot_notes", self.js)
 
 
 if __name__ == "__main__":

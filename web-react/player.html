@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Magic Video · 播放</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0c0e14; color: #e8eaf0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .wrap { min-height: 100%; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 44px; flex: none; }
+  header a { color: #8ea2ff; text-decoration: none; font-size: 14px; flex: none; padding: 6px 4px; }
+  header .title { flex: 1; min-width: 0; font-size: 14px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .video-frame { flex: none; display: flex; align-items: center; justify-content: center; background: #000; min-height: 80px; }
+  video { width: 100%; max-height: 62vh; background: #000; display: block; object-fit: contain; }
+  .subbar { display: flex; align-items: center; gap: 8px; padding: 8px 16px 0; font-size: 12px; color: #9aa3b5; flex-wrap: wrap; }
+  .subbar select { flex: 1; min-width: 120px; max-width: 320px; padding: 7px 9px; border-radius: 8px;
+    border: 1px solid #3a4260; background: #1a1f2e; color: #dbe1ff; font-size: 12px; }
+  .subbar button { padding: 7px 12px; border-radius: 8px; border: 1px solid #3a4260;
+    background: #1a1f2e; color: #cdd4ff; font-size: 12px; }
+  .stage { padding: 14px 16px; font-size: 13px; line-height: 1.6; }
+  .stage .name { color: #e8eaf0; font-weight: 600; margin-bottom: 8px; word-break: break-all; }
+  .stage .msg { color: #9aa3b5; }
+  .bar { height: 6px; border-radius: 3px; background: #232838; overflow: hidden; margin-top: 10px; display: none; }
+  .bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg,#5b6ee1,#8ea2ff); transition: width .4s; }
+  .err { color: #ff8a8a !important; }
+  .btn { display: inline-block; margin-top: 10px; padding: 8px 16px; border: 1px solid #3a4260;
+    border-radius: 8px; color: #cdd4ff; font-size: 13px; background: #1a1f2e; }
+  .status { padding: 0 16px 14px; font-size: 12px; min-height: 18px; color: #6f7a90; }
+  @media (orientation: landscape) and (max-height: 500px) {
+    .wrap { height: 100dvh; padding: env(safe-area-inset-left) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-top); }
+    header { padding: 4px 12px; min-height: 32px; }
+    .video-frame { flex: 1; min-height: 0; }
+    video { max-height: none; height: 100%; }
+    .stage, .status { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module" src="/src/player.tsx"></script>
+</body>
+</html>

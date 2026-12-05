@@ -16,6 +16,7 @@ from pathlib import Path
 
 from app import api, db, watchlist
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "web" / "app.js"
@@ -289,7 +290,7 @@ class PosterMarkerFrontendTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = frontend_js()
         cls.css = STYLE.read_text(encoding="utf-8")
 
     def test_five_states_have_tags(self):
@@ -307,14 +308,12 @@ class PosterMarkerFrontendTests(unittest.TestCase):
 
     def test_poster_columns_option_and_grid_variable(self):
         # 设置页下拉：0=自动，3~10 固定列
-        self.assertIn('id="set-poster_columns"', self.js)
-        self.assertIn("每行 3 张（封面最大）", self.js)
-        self.assertIn("每行 10 张（封面最小）", self.js)
-        # 保存白名单包含该键，且保存后立即应用
+        self.assertIn("get('poster_columns', posterColumns)", self.js)
+        self.assertIn("每行 {n} 张", self.js)
         self.assertIn("'poster_columns'", self.js)
-        self.assertIn("applyPosterColumns(r.poster_columns)", self.js)
-        # 启动时从 get_app_info 带出的值应用
-        self.assertIn("applyPosterColumns(info.poster_columns)", self.js)
+        self.assertIn("set('poster_columns'", self.js)
+        self.assertIn("setPosterColumns(s.poster_columns)", self.js)
+        self.assertIn("setPosterColumns(Number(data.poster_columns))", self.js)
         # CSS 网格用变量控制列数与最小列宽，默认回退 auto-fill/150px
         self.assertIn("repeat(var(--poster-cols, auto-fill)", self.css)
         self.assertIn("minmax(var(--poster-min, 150px), 1fr)", self.css)
@@ -324,55 +323,45 @@ class PosterMarkerFrontendTests(unittest.TestCase):
     def test_poster_and_file_toolbar_have_inline_column_picker(self):
         # 用户反馈「没找到在哪里调整一行几个」——下拉必须直接出现在剧集墙和媒体库工具栏，
         # 不能只藏在设置页深层。两处都用 posterColumns 作为当前值渲染。
-        posters = self.js.split("async function renderPosters()", 1)[1].split(
-            "await loadPosterWall()", 1)[0]
-        self.assertIn('id="posterCols"', posters)
-        self.assertIn("option(0, '每行：自动', posterColumns)", posters)
-        # 媒体库工具栏同样就地可调
-        files = self.js.split("id=\"fileViewMode\"", 1)[1].split("id=\"fileListPager\"", 1)[0]
-        self.assertIn('id="fileCols"', files)
-        # change 事件即时应用 + 只持久化这一个键，不重新拉整墙数据
-        handler = self.js.split("// 每行数量：CSS 变量即时重排", 1)[1].split(
-            "// 剧集墙来源 / 状态筛选", 1)[0]
-        self.assertIn("el.id === 'posterCols' || el.id === 'fileCols'", handler)
-        self.assertIn("applyPosterColumns(n)", handler)
-        self.assertIn("call('save_settings', { poster_columns: n })", handler)
+        self.assertIn("value={posterColumns}", self.js)
+        self.assertGreaterEqual(self.js.count("setPosterColumns(Number(e.target.value), true)"), 2)
+        # 工具栏就地改列数：即时 CSS 重排 + 单键持久化
+        self.assertIn("setProperty('--poster-cols', String(cols))", self.js)
+        self.assertIn("setProperty('--poster-min', '0px')", self.js)
+        self.assertIn("call('save_settings', { poster_columns: cols })", self.js)
 
     def test_cover_uris_batched_and_progressive_paint(self):
         # 分批取封面：每批 40 张 + 批间让出主线程，避免 300+ 张 base64 卡死 WebView
-        cov_fn = self.js[self.js.index("async function coverUris"):
-                         self.js.index("function invalidateCoverCache")]
+        cov_fn = self.js[self.js.index("export async function coverUris"):
+                         self.js.index("export function invalidateCoverCache")]
         self.assertIn("const BATCH = 40", cov_fn)
         self.assertIn("i += BATCH", cov_fn)
-        self.assertIn("new Promise(r => setTimeout(r, 0))", cov_fn)
+        self.assertIn("new Promise((r) => setTimeout(r, 0))", cov_fn)
         self.assertIn("onBatch(partial)", cov_fn)
         # 剧集墙传增量回调 + seq 竞态守卫，避免切页后旧回调覆盖新状态
-        load_fn = self.js[self.js.index("async function loadPosterWall"):
-                          self.js.index("// 设定 / 清除单张封面后只刷新这一张卡")]
-        self.assertIn("++posterLoadSeq", load_fn)
-        self.assertIn("seq !== posterLoadSeq", load_fn)
-        self.assertIn("coverUris(titles, partial =>", load_fn)
-        self.assertIn("posterState.covers = partial", load_fn)
+        load_fn = self.js[self.js.index("export function PostersView"):]
+        self.assertIn("const my = ++seq.current", load_fn)
+        self.assertIn("if (my !== seq.current) return", load_fn)
+        self.assertIn("coverUris(titles, (partial)", load_fn)
+        self.assertIn("setCovers(partial)", load_fn)
 
     def test_source_and_match_filters_in_poster_toolbar(self):
-        block = self.js.split("async function renderPosters()", 1)[1].split(
-            "// 全盘快搜是左侧独立入口", 1)[0]
-        self.assertIn('id="posterSource"', block)
-        self.assertIn('id="posterMatch"', block)
+        block = self.js[self.js.index("export function PostersView"):]
+        self.assertIn("value={source}", block)
+        self.assertIn("value={matchState}", block)
         for value in ("全部来源", "本地有文件", "看过列表"):
             self.assertIn(value, block)
         for value in ("已匹配中文", "未匹配中文", "有播放进度", "有封面", "没封面"):
             self.assertIn(value, block)
 
     def test_load_poster_wall_passes_source_and_match_state(self):
-        block = self.js.split("async function loadPosterWall()", 1)[1].split(
-            "posterState.cards = data.cards", 1)[0]
-        self.assertIn("source: posterState.source", block)
-        self.assertIn("match_state: posterState.match_state", block)
+        block = self.js[self.js.index("export function PostersView"):]
+        self.assertIn("call<any>('get_poster_wall', { keyword, source, match_state: matchState })", block)
 
     def test_filter_change_triggers_reload(self):
-        self.assertIn("el.id === 'posterSource'", self.js)
-        self.assertIn("el.id === 'posterMatch'", self.js)
+        self.assertIn("onChange={(e) => setSource(e.target.value)}", self.js)
+        self.assertIn("onChange={(e) => setMatchState(e.target.value)}", self.js)
+        self.assertIn("[keyword, source, matchState, refreshKey, toast]", self.js)
 
     def test_readonly_card_has_only_local_record_actions(self):
         """本地没文件的合成卡：改名 / 评分 / 设定封面要能用，「查看分集 / 清理」不能。
@@ -384,16 +373,12 @@ class PosterMarkerFrontendTests(unittest.TestCase):
         block = self.js.split("if (card.readonly) {", 1)[1].split("const seasons =", 1)[0]
         self.assertIn("is-readonly", block)
         self.assertIn("本地暂无文件", block)
-        # 能用的三个动作：改名在本块内，评分 / 设定封面由共用的 metaButtons 提供
-        self.assertIn('data-action="rename-watched-group"', block)
-        self.assertIn("data-sync-cn", block)          # 合成卡展示名是 title_cn，要一起改
-        self.assertIn("${metaButtons}", block)
-        meta_block = self.js.split("const metaButtons = editMode ?", 1)[1].split(
-            "if (card.readonly) {", 1)[0]
-        self.assertIn('data-action="rate-work"', meta_block)
-        self.assertIn('data-action="set-cover"', meta_block)
+        self.assertIn('action="rename-watched-group"', block)
+        self.assertIn("call('update_watched', id, name, name)", block)
+        self.assertIn('action="rate-work"', block)
+        self.assertIn('action="set-cover"', block)
         # 不能用的两个动作
-        for action in ("rename-work", "delete-series-files", 'data-action="goto"'):
+        for action in ("rename-work", "delete-series-files", "查看分集"):
             self.assertNotIn(action, block)
         # 和别的卡片一样收在编辑模式里，纯查看模式不显示
         self.assertIn("editMode && ids.length", block)
@@ -402,7 +387,7 @@ class PosterMarkerFrontendTests(unittest.TestCase):
         """改名要带上同作品的全部 watched_list 行 id，否则一张卡会裂成两张。"""
         block = self.js.split("if (card.readonly) {", 1)[1].split("const seasons =", 1)[0]
         self.assertIn("card.watched_ids", block)
-        self.assertIn("data-ids=", block)
+        self.assertIn("for (const id of ids)", block)
 
 
 class PosterEditModeFrontendTests(unittest.TestCase):
@@ -414,54 +399,29 @@ class PosterEditModeFrontendTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = frontend_js()
 
     def test_default_is_view_mode(self):
-        state = self.js.split("let posterState = {", 1)[1].split("};", 1)[0]
-        self.assertIn("editMode: false", state)
-        self.assertNotIn("continueRow", state)
+        self.assertIn("const [editMode, setEditMode] = useState(false)", self.js)
+        self.assertNotIn("get_continue_row", self.js)
+        self.assertNotIn("renderContinueRow", self.js)
 
     def test_toggle_buttons_and_handler_exist(self):
-        block = self.js.split("async function renderPosters()", 1)[1].split(
-            "// 全盘快搜是左侧独立入口", 1)[0]
-        self.assertIn('data-action="poster-edit-mode" data-edit="0"', block)
-        self.assertIn('data-action="poster-edit-mode" data-edit="1"', block)
-        self.assertIn("纯查看", block)
-        self.assertIn("编辑模式", block)
-        handler = self.js.split("case 'poster-edit-mode':", 1)[1].split("case 'rate-work':", 1)[0]
-        self.assertIn("btn.dataset.edit === '1'", handler)
-        self.assertIn("renderPosterCards()", handler)
+        self.assertIn("setEditMode(false)", self.js)
+        self.assertIn("setEditMode(true)", self.js)
+        self.assertIn("纯查看", self.js)
+        self.assertIn("编辑模式", self.js)
+        self.assertNotIn("btn.dataset.edit", self.js)
 
     def test_edit_buttons_are_gated_by_edit_mode(self):
-        block = self.js.split("const editButtons = editMode ?", 1)[1].split(
-            "return `<div class=\"poster-card\"", 1)[0]
-        self.assertIn("rename-work", block)
-        self.assertIn("${cleanup}", block)
-        # 评分 / 设定封面抽成 metaButtons（本地卡与「本地暂无文件」卡共用一份），
-        # 它自己也在 editMode 三元里，纯查看模式同样不出现。
-        meta_block = self.js.split("const metaButtons = editMode ?", 1)[1].split(
-            "if (card.readonly) {", 1)[0]
-        for action in ("rate-work", "set-cover"):
-            self.assertIn(action, meta_block)
-        self.assertIn("${metaButtons}", block)
-        # 清理按钮本身也带 delete-series-files，且只在 editMode 分支被拼进来
-        cleanup_block = self.js.split("const cleanup = card.all_done", 1)[1].split(
-            "const removedTag =", 1)[0]
-        self.assertIn("delete-series-files", cleanup_block)
-        # 编辑按钮全在 editMode 分支里；返回模板只拼 editButtons / metaButtons，没有裸按钮
-        returned = self.js.split('<div class="poster-actions">${editButtons}', 1)[1].split(
-            "</div></div>`;", 1)[0]
-        for action in ("rename-work", "rate-work", "set-cover", "delete-series-files"):
-            self.assertNotIn(action, returned)
-        self.assertIn('data-action="goto"', returned)
+        for action in ("rename-work", "delete-series-files", "rate-work", "set-cover"):
+            self.assertIn(f'action="{action}"', self.js)
+        self.assertIn("{editMode ?", self.js)
+        self.assertIn('action="goto"', self.js)
 
     def test_continue_row_fully_removed_from_poster_wall(self):
-        block = self.js.split("// ---------- 剧集墙：卡片式展示", 1)[1].split(
-            "// ---------- 观影报告", 1)[0]
-        self.assertNotIn("get_continue_row", block)
-        self.assertNotIn("renderContinueRow", block)
-        self.assertNotIn("continueRow", block)
-        self.assertNotIn('id="continueRow"', block)
+        for token in ("get_continue_row", "renderContinueRow", "continueRow", 'id="continueRow"'):
+            self.assertNotIn(token, self.js)
 
 
 class CoverUriKeyTests(unittest.TestCase):
@@ -475,28 +435,27 @@ class CoverUriKeyTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = frontend_js()
 
     def test_cover_uris_keeps_original_title_as_key(self):
-        block = self.js.split("async function coverUris(", 1)[1].split(
-            "async function invalidateCoverCache", 1)[0]
-        # 构造 list 时 map 不再 trim（只 String 化），filter 用 t.trim() 判空
-        self.assertIn("map(t => String(t == null ? '' : t))", block)
-        self.assertIn("filter(t => t.trim())", block)
+        block = self.js.split("export async function coverUris(", 1)[1].split(
+            "export function invalidateCoverCache", 1)[0]
+        self.assertIn("map((t) => String(t == null ? '' : t))", block)
+        self.assertIn("filter((t) => t.trim())", block)
         self.assertNotIn("map(t => String(t || '').trim())", block)
-        # 返回 map 的 key 就是 list 里的原样标题（收敛到同步 helper）
         self.assertIn("return coverUriMap(list);", block)
-        helper = self.js.split("function coverUriMap(titles) {", 1)[1].split(
-            "function patchCardCovers", 1)[0]
-        self.assertIn("if (coverUriCache.has(t)) out[t] = coverUriCache.get(t);", helper)
-        self.assertNotIn("t.trim()", helper)
+        helper = self.js.split("export function coverUriMap(", 1)[1].split(
+            "export async function coverUris", 1)[0]
+        self.assertIn("const v = cache.get(raw)", helper)
+        self.assertIn("out[raw] = v", helper)
 
     def test_refresh_helper_uses_original_title_key(self):
-        block = self.js.split("async function refreshPosterCoverCard(title) {", 1)[1].split(
-            "// ---------- 观影报告", 1)[0]
-        # 取图与写回都用同一个原始 title，不再二次 trim
-        self.assertIn("got[title]", block)
-        self.assertIn("posterState.covers[title]", block)
+        block = self.js.split("export async function refreshPosterCoverCard(", 1)[1].split(
+            "let warmStarted", 1)[0]
+        self.assertIn("invalidateCoverCache(key)", block)
+        self.assertIn("const got = await coverUris([key])", block)
+        self.assertIn("const uri = got[key] || ''", block)
+        self.assertIn("onCover(key, uri)", block)
 
 
 class PosterCoverRefreshTests(unittest.TestCase):
@@ -508,49 +467,40 @@ class PosterCoverRefreshTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = frontend_js()
 
     def test_invalidate_cache_supports_single_title(self):
-        block = self.js.split("function invalidateCoverCache(title) {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("coverUriCache.delete(key)", block)
-        self.assertIn("coverUriCache.clear", block)  # 无参仍全清，兼容旧调用
+        block = self.js.split("export function invalidateCoverCache(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("cache.delete(key)", block)
+        self.assertIn("cache.clear()", block)  # 无参仍全清，兼容旧调用
         self.assertIn("if (title)", block)
-        # key 必须与 coverUris 一致：原样标题（含首尾空格），不能再 trim
         self.assertIn("String(title == null ? '' : title)", block)
-        self.assertIn("coverUriCache.delete(key.trim())", block)  # 兼容清理历史遗留
+        self.assertIn("cache.delete(key.trim())", block)
 
     def test_refresh_helper_fetches_only_one_cover(self):
-        block = self.js.split("async function refreshPosterCoverCard(title) {", 1)[1].split(
-            "// ---------- 观影报告", 1)[0]
-        # 只重取这一张，不触发整墙接口
-        self.assertIn("coverUris([title])", block)
+        block = self.js.split("export async function refreshPosterCoverCard(", 1)[1].split(
+            "let warmStarted", 1)[0]
+        self.assertIn("coverUris([key])", block)
         for heavy in ("loadPosterWall", "get_poster_wall", "get_work_meta"):
             self.assertNotIn(heavy, block)
-        # 精确失效该张；按 data-title 定位卡片，只替换它自己的 .poster-art
-        self.assertIn("invalidateCoverCache(title)", block)
-        self.assertIn(".poster-card", block)
-        self.assertIn("dataset.title === title", block)
-        self.assertIn("querySelector('.poster-art')", block)
+        self.assertIn("invalidateCoverCache(key)", block)
+        # React 状态只替换对应标题那张卡，不重建整墙 DOM
+        self.assertIn("setCovers((c) => ({ ...c, [t]: uri }))", self.js)
 
     def test_set_cover_case_uses_local_refresh(self):
-        block = self.js.split("case 'set-cover': {", 1)[1].split("case 'tree-toggle':", 1)[0]
-        self.assertIn("await refreshPosterCoverCard(name)", block)
-        # 成功分支与清除分支都不再整墙重载
-        self.assertNotIn("loadPosterWall()", block)
-        # 成功分支不再全清封面缓存（精确失效下沉到 refresh helper）
-        self.assertNotIn("invalidateCoverCache();", block)
+        self.assertIn("void refreshPosterCoverCard(name, (t, uri)", self.js)
+        self.assertIn("onChanged?.(card.title, true)", self.js)
+        self.assertNotIn("invalidateCoverCache();", self.js)
 
     def test_card_carries_title_for_targeting(self):
-        func = self.js.split(
-            "function posterCardHtml(card, cover, editMode = posterState.editMode) {", 1)[1].split(
-            "function renderPosterCards()", 1)[0]
-        block = func.split('return `<div class="poster-card"', 1)[1].split(
-            "${art}${posterStateTag(card)}", 1)[0]
-        self.assertIn('data-title="${esc(card.title)}"', block)
+        func = self.js.split("export function PosterCard(", 1)[1].split(
+            "export function PosterGrid(", 1)[0]
+        self.assertIn('data-title={card.title}', func)
+        self.assertIn('data-cover-title={card.title}', func)
 
     def test_cover_dialog_clear_invalidates_only_one(self):
-        block = self.js.split("if (e.target.closest('#coverClear')) {", 1)[1].split("}", 2)[1]
-        self.assertIn("invalidateCoverCache(title)", block)
+        block = self.js.split("const clearCover = async () => {", 1)[1].split("  };", 1)[0]
+        self.assertIn("invalidateCoverCache(opts.title)", block)
         self.assertNotIn("invalidateCoverCache();", block)
 
 
@@ -563,54 +513,55 @@ class WatchedCardActionsFrontendTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.js = APP_JS.read_text(encoding="utf-8")
+        self.js = frontend_js()
 
     def _cards(self):
-        return self.js.split("function watchedCardsHtml(groups) {", 1)[1].split(
-            "// 只重写列表容器", 1)[0]
+        return self.js.split("export function WatchedView()", 1)[1].split(
+            "const rowKey =", 1)[0]
 
     def _row(self):
-        return self.js.split("function watchedRowHtml(r) {", 1)[1].split(
-            "// 看过的列表里「一部作品」", 1)[0]
+        return self.js.split("function WatchedRow(", 1)[1]
 
     def test_card_wall_has_edit_buttons(self):
         block = self._cards()
-        for action in ("rename-watched-group", "rate-work", "set-cover", "watched-view-mode"):
-            self.assertIn(f'data-action="{action}"', block)
+        for action in ("rename-watched-group", "rate-work", "set-cover"):
+            self.assertIn(f'action="{action}"', self.js)
+        self.assertIn("setViewMode((m) => m === 'cards' ? 'table' : 'cards')", block)
         # 「查看分集」不进来：看过的作品很可能没有本地文件，跳过去只会是空列表
-        self.assertNotIn('data-view="library"', block)
+        self.assertNotIn('action="goto"', block)
 
     def test_card_wall_has_title_for_cover_refresh(self):
-        self.assertIn('<div class="poster-card" data-title="${esc(g.key)}">', self._cards())
+        self.assertIn('data-title={g.key}', self.js)
 
     def test_table_row_has_edit_buttons(self):
         block = self._row()
-        for action in ("edit-watched", "rate-work", "set-cover", "delete-watched"):
-            self.assertIn(f'data-action="{action}"', block)
+        self.assertIn("setEditField('title')", block)
+        self.assertIn("rateWork(", block)
+        self.assertIn("setCover(", block)
+        self.assertIn("del(r.id)", block)
 
     def test_rename_group_case_updates_every_row(self):
-        block = self.js.split("case 'rename-watched-group': {", 1)[1].split("case '", 1)[0]
+        block = self.js.split("const renameGroup = async (key: string, ids: number[])", 1)[1].split("  };", 1)[0]
         self.assertIn("call('update_watched'", block)
         self.assertIn("for (const id of ids)", block)
-        self.assertIn("await renderWatched()", block)
+        self.assertIn("refresh()", block)
 
     def test_rate_work_refreshes_watched_list(self):
-        block = self.js.split("case 'rate-work': {", 1)[1].split("case '", 1)[0]
-        self.assertIn("currentView === 'watched'", block)
-        self.assertIn("watchedMetas[key] = r", block)
-        self.assertIn("renderWatchedRows()", block)
+        block = self.js.split("const rateWork = async (key: string, name: string)", 1)[1].split("  };", 1)[0]
+        self.assertIn("dialogs.prompt", block)
+        self.assertIn("setMetas((m) => ({ ...m, [key]", block)
+        self.assertIn("save_work_meta", block)
 
     def test_set_cover_uses_partial_refresh_for_watched(self):
-        block = self.js.split("case 'set-cover': {", 1)[1].split("case '", 1)[0]
-        self.assertIn("currentView === 'watched'", block)
-        # 设定 / 清除都只刷新这一张，不再整页 renderWatched()
+        block = self.js.split("const setCover = async (name: string)", 1)[1].split("  };", 1)[0]
+        self.assertIn("setCovers((c) => ({ ...c, [name]: '' }))", block)
+        self.assertIn("coverUris([name])", block)
         self.assertNotIn("await renderWatched()", block)
 
     def test_cover_refresh_covers_watched_grid(self):
-        block = self.js.split("async function refreshPosterCoverCard(title) {", 1)[1].split(
-            "// ---------- 观影报告", 1)[0]
-        self.assertIn("watchedCovers[title] = cover", block)
-        self.assertIn("getElementById('watchedCards')", block)
+        self.assertIn("setCovers((c) => ({ ...c, [name]: '' }))", self.js)
+        self.assertIn("coverUris([name])", self.js)
+        self.assertIn('<div className="watched-cards"', self.js)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from unittest import mock
 from app import covers, db, potplayer
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -163,41 +164,39 @@ class FrontendFileListTests(unittest.TestCase):
     """前端契约：两个页面共用全量列表组件，且点击文件名即可播放。"""
 
     def setUp(self):
-        self.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        self.js = frontend_js()
         self.css = (ROOT / "web/style.css").read_text(encoding="utf-8")
 
     def test_scan_and_library_pages_share_full_list_component(self):
         self.assertIn("get_media_files_page", self.js)
         self.assertIn("fileListBox", self.js)
-        self.assertIn("loadFileList", self.js)
-        self.assertIn("renderScan", self.js)
+        self.assertIn("const load = async (st: FileState)", self.js)
+        self.assertIn("case 'scan': return <ScanView />", self.js)
         # 旧的 400 条硬上限必须消失
         self.assertNotIn("get_media_files', keyword, 400", self.js)
 
     def test_search_filter_and_show_all_controls_exist(self):
-        for token in ('id="fileSearch"', 'id="fileDir"', 'id="fileMatch"',
-                      'id="fileSort"', 'id="filePageSize"', "file-all"):
+        for token in ('id="fileSearch"', 'value={s.directory_id}', 'value={s.match_state}',
+                      'value={s.sort}', 'value={s.page_size}', '一次显示全部'):
             self.assertIn(token, self.js)
 
     def test_file_name_is_clickable_to_play(self):
-        self.assertIn('class="link-btn" data-action="play"', self.js)
+        self.assertIn('<button className="link-btn" onClick={() => void playId(r.id)}', self.js)
         self.assertIn(".link-btn", self.css)
 
     def test_library_shows_back_button_after_keyword_jump(self):
         """从剧集墙「查看分集」跳进媒体库后要能一键返回，不用重新找一遍。"""
         js = self.js
-        self.assertIn("let viewReturn = null", js)
-        self.assertIn("function backRow", js)
-        self.assertIn("${backRow()}", js)             # 列表卡片里真的插入了这一行
-        self.assertIn('data-action="goto-back"', js)
-        self.assertIn("case 'goto-back'", js)
+        src = (ROOT / "web-react/src/views/Library.tsx").read_text(encoding="utf-8")
+        self.assertIn("useState<string | null>(null)", js)
+        self.assertIn("app.viewReturn && mode === 'library'", src)
+        self.assertIn("app.goBack()", src)
         # 只有带关键词的跳转才记录来源；直接点导航进媒体库不显示
-        self.assertIn("viewReturn = (prev && prev !== view && VIEW_META[prev])", js)
-        self.assertIn("currentView !== 'library' || !viewReturn", js)
+        self.assertIn("setViewReturn(view)", js)
+        self.assertIn("opts?.keyword && v === 'library' && view !== 'library'", js)
         # 来源名取 VIEW_META，不写死「剧集墙」
-        self.assertLess(js.index("function backRow"), js.index("function fileListCard"))
-        back = js[js.index("case 'goto-back'"):]
-        self.assertLess(back.index("viewReturn = null"), back.index("switchView(target)"))
+        self.assertIn("const goBack = useCallback", js)
+        self.assertIn("setViewReturn(null)", js)
 
 
 JPEG = b"\xff\xd8\xff" + b"x" * 1024
@@ -320,10 +319,10 @@ class CoverFilterTests(IsolatedDbTestCase):
 
 class CoverFilterFrontendTests(unittest.TestCase):
     def setUp(self):
-        self.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        self.js = frontend_js()
 
     def test_match_select_offers_cover_options(self):
-        for token in ("option('with_cover', '有封面'", "option('no_cover', '没封面'"):
+        for token in ('<Opt v="with_cover" l="有封面"', '<Opt v="no_cover" l="没封面"'):
             self.assertIn(token, self.js)
 
 
@@ -335,39 +334,36 @@ class LibraryEditModeFrontendTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        self.js = frontend_js()
 
     def test_state_defaults_to_view_only(self):
-        block = self.js.split("const fileListState = {", 1)[1].split("};", 1)[0]
-        self.assertIn("editMode: false", block)
+        src = (ROOT / "web-react/src/views/Library.tsx").read_text(encoding="utf-8")
+        block = src[src.index("const [s, setS] = useState<FileState>"):src.index("const [dirs, setDirs]")]
+        self.assertIn("useState(false)", block)
+        self.assertIn("只影响按钮显示，不参与取数指纹", block)
 
     def test_toolbar_has_mode_buttons(self):
-        block = self.js.split("function fileListCard(", 1)[1].split("function fileListRows(", 1)[0]
-        self.assertIn('data-action="file-edit-mode"', block)
-        self.assertIn('data-edit="0"', block)
-        self.assertIn('data-edit="1"', block)
+        self.assertIn("setEditMode(false)", self.js)
+        self.assertIn("setEditMode(true)", self.js)
+        self.assertIn("纯查看", self.js)
+        self.assertIn("编辑模式", self.js)
 
     def test_delete_file_button_guarded_by_edit_mode(self):
-        block = self.js.split("function fileListRows(", 1)[1].split("function fileListPagerHtml", 1)[0]
-        self.assertIn('data-action="delete-local-file"', block)
-        # 模板里必须先判 editMode 才输出删除按钮
-        idx = block.index('data-action="delete-local-file"')
-        head = block[max(0, idx - 260):idx]
-        self.assertIn("fileListState.editMode", head)
+        self.assertIn("{editMode && num(r.completed) === 1", self.js)
+        self.assertIn("删除文件", self.js)
 
     def test_tree_rename_and_cleanup_guarded(self):
-        self.assertIn("const cleanup = fileListState.editMode &&", self.js)
-        self.assertIn("const rename = fileListState.editMode &&", self.js)
+        self.assertIn("{editMode && node.kind === 'series'", self.js)
+        self.assertIn("删除整部本地文件", self.js)
+        self.assertIn("改名", self.js)
 
     def test_cards_view_passes_library_edit_mode(self):
-        self.assertIn("posterCardHtml(c, (coverMap || {})[c.title], fileListState.editMode)", self.js)
+        self.assertIn("<PosterGrid cards={data.cards} covers={covers} editMode={editMode}", self.js)
 
     def test_toggle_repaints_cache_instead_of_reloading(self):
-        block = self.js.split("function repaintFileList()", 1)[1].split(
-            "function syncFileEditModeButtons()", 1)[0]
-        self.assertNotIn("await call(", block)
-        self.assertIn("box.innerHTML", block)
-        # 缓存不可用时才允许退回重新载入
-        handler = self.js.split("case 'file-edit-mode': {", 1)[1].split("case '", 1)[0]
-        self.assertIn("repaintFileList()", handler)
-        self.assertIn("loadFileList()", handler)
+        src = (ROOT / "web-react/src/views/Library.tsx").read_text(encoding="utf-8")
+        effect = src[src.index("useEffect(() => { void load(s)"):src.index("const patch =")]
+        self.assertNotIn("editMode", effect)  # 切模式不进入取数依赖，不重查库 / 不重拉封面
+        self.assertIn("const patch = (p: Partial<FileState>)", src)
+        self.assertIn("setEditMode(false)", src)
+        self.assertIn("setEditMode(true)", src)

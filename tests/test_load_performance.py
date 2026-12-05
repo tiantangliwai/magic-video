@@ -15,34 +15,32 @@ from unittest import mock
 
 from app import api, blacklist, config, db
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
-JS = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+JS = frontend_js()
 
 
 class TwoStageRenderTests(unittest.TestCase):
     """前端先出画面：占位渲染必须发生在封面 await 之前。"""
 
     def test_poster_wall_renders_placeholder_before_meta_and_cover(self):
-        a = JS.index("async function loadPosterWall")
-        b = JS.index("async function refreshPosterCoverCard", a)
-        fn = JS[a:b]
-        first_render = fn.index("renderPosterCards()")
-        jobs_at = fn.index("const jobs = []")
+        src = (ROOT / "web-react/src/views/Posters.tsx").read_text(encoding="utf-8")
+        fn = src[src.index("export function PostersView()"):]
+        first_render = fn.index("setCovers({}); setLoading(false);")
+        jobs_at = fn.index("const jobs: Promise<any>[] = []")
         self.assertLess(first_render, jobs_at, "剧集墙必须先画占位再并行取标注/封面")
-        self.assertIn("Promise.all(jobs)", fn)
+        self.assertIn("await Promise.all(jobs)", fn)
         # 首屏占位不能拿文件名当 img src（data.covers 是文件名，不是 data URI）
-        self.assertIn("posterState.covers = {};", fn)
+        self.assertIn("poster-placeholder", JS)
 
     def test_media_library_cards_paint_placeholder_before_cover_await(self):
-        fn = JS[JS.index("if (mode === 'cards')"):JS.index("if (count) count.textContent =\n    `库内")]
-        # 两段式渲染：先 paint(cached) 用已缓存的封面画首帧，缺的再 await coverUris
-        # 局部 patch。Rust 化后缓存封面直接在首帧画出，不再 paint 空占位。
-        paint_at = fn.index("paint(cached)")
-        await_at = fn.index("await coverUris(titles")
-        self.assertLess(paint_at, await_at, "媒体库必须先 paint 首帧再 await 缺封面")
-        # 旧的提前 await（paint 之前就转换全部封面）必须消失
-        self.assertNotIn("data.covers = await coverUris(titles);\n    if (count)", fn)
+        src = (ROOT / "web-react/src/views/Library.tsx").read_text(encoding="utf-8")
+        fn = src[src.index("const load = async (st: FileState)"):]
+        paint_at = fn.index("setData(d)")
+        await_at = fn.index("await coverUris(titles, (partial)")
+        self.assertLess(paint_at, await_at, "媒体库必须先画首帧再 await 缺封面")
+        self.assertIn("setCovers(partial)", fn)
 
 
 class CoverIndexReuseTests(IsolatedDbTestCase):

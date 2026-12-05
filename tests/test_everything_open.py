@@ -8,6 +8,7 @@ from unittest import mock
 from app import db, everything
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -107,22 +108,20 @@ class EverythingPathTests(IsolatedDbTestCase):
 class EverythingFrontendTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
 
     def test_open_button_in_both_pages_and_handler(self):
-        self.assertGreaterEqual(self.js.count('data-action="everything-open"'), 2)
-        self.assertIn("case 'everything-open':", self.js)
-        self.assertIn("call('everything_open')", self.js)
+        self.assertGreaterEqual(self.js.count("call('everything_open')"), 3)
 
     def test_app_path_setting_is_saved(self):
-        for token in ("set-everything_app_path", "set-everything_http_user",
-                      "set-everything_http_pass", "'everything_app_path'",
+        for token in ("input('everything_app_path'", "input('everything_http_user',",
+                      "input('everything_http_pass',", "'everything_app_path'",
                       "'everything_http_user'", "'everything_http_pass'"):
             self.assertIn(token, self.js)
 
     def test_capability_badge_disables_button_when_not_installed(self):
         self.assertIn("cap.installed", self.js)
-        self.assertIn("openBtn.disabled", self.js)
+        self.assertIn("disabled={cap && !cap.installed}", self.js)
 
     def test_manual_steps_explain_svc_and_lite(self):
         self.assertIn("服务模式 (-svc)", self.js)

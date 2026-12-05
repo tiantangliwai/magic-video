@@ -1,22 +1,23 @@
 """前端 API 调用面 vs Rust 实现面全量审计。
 
-Rust 迁移期间最容易留下的坑：web/app.js 仍在 call('xxx')，但 Rust dispatch
+Rust 迁移期间最容易留下的坑：React 前端仍在 call('xxx')，但 Rust dispatch
 没有对应分支，点按钮才报「未实现的方法：xxx」。这个测试把两侧差集冻结成清单：
 修一个就从 KNOWN_MISSING 删一个，新增调用必须同时补 Rust 实现或显式登记。
 """
 import re
 import unittest
 from pathlib import Path
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_SRC = ROOT / "rust" / "crates" / "magic-app" / "src"
 
 
 def frontend_calls() -> set[str]:
-    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-    names = set(re.findall(r"call\(\s*['\"]([A-Za-z0-9_]+)['\"]", js))
+    js = frontend_js()
+    names = set(re.findall(r"call(?:<[^>]*>)?\(\s*['\"]([A-Za-z0-9_]+)['\"]", js))
     names |= set(re.findall(r"\.api\.([A-Za-z0-9_]+)\(", js))
-    # loadFileList() 里的动态 call(api, ...)：三个字面量分支手工计入。
+    # call(api, ...) 的动态取数分支：三个字面量手工计入。
     names |= {"get_media_files_page", "get_poster_wall", "get_media_tree"}
     return names
 
@@ -32,7 +33,7 @@ def rust_literals() -> set[str]:
 KNOWN_MISSING = {
     "cancel_cover_fetch", "clear_subtitle", "close_panel", "delete_local_files",
     "export_nfo", "export_snapshot", "export_table", "find_subtitles",
-    "import_alias_file", "obsidian_open_folder", "obsidian_sync", "open_panel",
+    "obsidian_open_folder", "obsidian_sync", "open_panel",
     "open_snapshot_notes", "preview_import", "preview_import_file",
     "rematch_all", "rename_work", "scan_now", "select_subtitle",
     "start_cover_fetch", "web_search",

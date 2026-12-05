@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from app import __version__
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_DOCS = (
@@ -51,20 +52,20 @@ class VersionConsistencyTests(unittest.TestCase):
             self.assertRegex(line, r"^[A-Za-z0-9_.\-]+\s*(?:[<>=!~]=?\s*[\d.]+)?$", line)
 
     def test_frontend_exists_and_is_strict(self):
-        js = (ROOT / "web/app.js").read_text(encoding="utf-8")
-        self.assertIn("'use strict'", js)
+        js = frontend_js()
+        self.assertIn("import { call } from '../bridge/api'", js)
         self.assertIn("pywebviewready", js)
 
     def test_frontend_is_not_served_from_stale_cache(self):
         """升级安装后必须加载新版前端：缓存串跟随版本，且窗口不保留持久缓存。"""
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
-        self.assertIn(f"app.js?v={__version__}", html)
+        self.assertRegex(html, r"/assets/main-[\w-]+\.js")
         main = (ROOT / "app/main.py").read_text(encoding="utf-8")
         self.assertIn("private_mode=True", main)
 
     def test_no_legacy_scheduled_queue_references(self):
         """中文名补全已改为导入时同步匹配，不应残留定时任务相关代码。"""
-        for relative in ("app/api.py", "app/main.py", "app/importer.py", "web/app.js", "cli.py"):
+        for relative in ("app/api.py", "app/main.py", "app/importer.py", "web-react/src/App.tsx", "cli.py"):
             text = (ROOT / relative).read_text(encoding="utf-8")
             self.assertNotIn("metadata_queue", text, relative)
             self.assertNotIn("pending_titles", text, relative)
@@ -81,8 +82,8 @@ class VersionConsistencyTests(unittest.TestCase):
             self.assertIn(key, cfg)
         cli = (ROOT / "cli.py").read_text(encoding="utf-8")
         self.assertIn('"obsidian"', cli)
-        js = (ROOT / "web/app.js").read_text(encoding="utf-8")
-        self.assertIn("obsidian-sync", js)
+        js = frontend_js()
+        self.assertIn("call('obsidian_sync')", js)
 
     def test_incremental_test_policy_is_documented_in_agents(self):
         """用户 2026-11-15 二次纠正：日常只跑增量，禁止拿「改动面大」当借口加跑全量。

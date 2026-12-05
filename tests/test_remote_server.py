@@ -20,6 +20,7 @@ from app.remote_server import (
     report_progress, resolve_video_path, sanitize_app_info,
 )
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js, player_source
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "test-token-0123456789abcdef"
@@ -277,12 +278,14 @@ class HttpIntegrationTests(IsolatedDbTestCase):
             html = r.read().decode("utf-8")
         self.assertIn('name="magic-pwa"', html)
         self.assertIn("pwa.js", html)
-        self.assertIn("app.js?v=", html)
+        self.assertRegex(html, r"/assets/main-[\w-]+\.js")
 
     def test_static_player_page_public(self):
         with self.opener.open(self._url("/player.html"), timeout=5) as r:
             self.assertEqual(r.status, 200)
-            self.assertIn("<video", r.read().decode("utf-8"))
+            html = r.read().decode("utf-8")
+            self.assertIn('id="root"', html)
+            self.assertRegex(html, r"/assets/player-[\w-]+\.js")
 
     def test_bridge_requires_token(self):
         req = urllib.request.Request(
@@ -464,7 +467,7 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn("history.replaceState", src)
 
     def test_player_reads_token_from_local_storage(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         self.assertIn("localStorage.getItem('mv_token')", src)
 
     def test_pwa_css_portrait_fixes(self):
@@ -474,7 +477,7 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn("repeat(2, minmax(0, 1fr))", src)  # 统计改 2 列
 
     def test_player_has_landscape_fullscreen_rule(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         self.assertIn("orientation: landscape", src)
 
     def test_remote_server_uses_http_11_and_caps_range(self):
@@ -491,10 +494,10 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn("socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0", src)
 
     def test_app_js_brackets_ipv6_in_access_url(self):
-        src = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        src = frontend_js()
         # IPv6 地址含冒号，URL 里必须加方括号，否则被当端口分隔符
         self.assertIn("String(host).includes(':')", src)
-        self.assertIn("r.bind === '::'", src)
+        self.assertIn("rem.bind === '::'", src)
         self.assertIn("host = '::1'", src)
 
     def test_api_remote_status_probes_ipv6(self):
@@ -502,9 +505,9 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn('probe_host = "::1" if bind == "::" else bind.strip("[]")', src)
 
     def test_player_has_stall_recovery_and_subtitle_picker(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         self.assertIn("stalled", src)
-        self.assertIn("function recover", src)
+        self.assertIn("const onStalled", src)
         self.assertIn("/api/subtitles?id=", src)
         self.assertIn("/api/subtitle/", src)
         self.assertIn("showSubtitle", src)
@@ -522,7 +525,7 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn("navigator.serviceWorker.register('/sw.js')", src)
 
     def test_player_probes_video_info_and_handles_transcode(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         # 必须先用 /api/video_info 探测能否直传，不能盲目塞 /video/<id>
         self.assertIn("/api/video_info?id=", src)
         self.assertIn("j.direct", src)
@@ -532,31 +535,31 @@ class FrontendPwaTests(IsolatedDbTestCase):
         self.assertIn("setTimeout", src)
 
     def test_player_shows_precise_error_codes(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         # 回归：原来所有错误都显示同一句模糊提示，掩盖真实状态码
-        self.assertIn("v.error.code", src)
+        self.assertIn("(v.error as any)?.code", src)
         self.assertIn("r.status === 401", src)
         self.assertIn("解码失败", src)
 
     def test_player_reports_progress_on_timeupdate_not_interval(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         # 回归：setInterval 在 iOS 后台被节流 → 进度只报开头一两点就停，
         # 「看了一半」在继续观看里查不到。改用 video 原生 timeupdate 事件驱动。
         self.assertIn("addEventListener('timeupdate'", src)
         self.assertNotIn("setInterval(function () { report(false); }", src)
 
     def test_player_falls_back_duration_and_forces_completed_on_ended(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         # 转码流 duration 是 Infinity/NaN：用服务端 duration_ms 兜底，且无时长也照报 position
-        self.assertIn("durationMsFallback", src)
-        self.assertIn("function currentDurationMs", src)
+        self.assertIn("durationFallback", src)
+        self.assertIn("const dur =", src)
         # 无时长 / Infinity 时不能因 95% 比例算不出 completed，ended 事件显式强制完成
-        self.assertIn("function report(force, ended)", src)
+        self.assertIn("const report = useCallback((force: boolean, ended = false)", src)
         self.assertIn("!!(ended ||", src)
         self.assertIn("report(true, true)", src)
 
     def test_player_uses_sendbeacon_for_progress(self):
-        src = (ROOT / "web" / "player.html").read_text(encoding="utf-8")
+        src = player_source()
         # 切后台/关页时 fetch 会被取消，sendBeacon 保证进度落库
         self.assertIn("navigator.sendBeacon", src)
         self.assertIn("new Blob([payload]", src)

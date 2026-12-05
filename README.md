@@ -56,8 +56,11 @@ cd /d "D:\project\magic video"
 ```
 
 开发命令统一走 **Bun**（`bun dev` / `bun run package` 等），生产产物**零 Python 运行时**：
-Rust 工具链（cargo）+ Bun 命令入口 + Node 22（仅前端语法检查）+ 系统自带 Edge WebView2。
+Rust 工具链（cargo）+ Bun 命令入口 + Node 22（仅前端类型检查与构建）+ 系统自带 Edge WebView2。
 Python 3.13 只用于构建脚本与源码 parity 对照，不进安装包。
+
+前端为 **Vite + React + TypeScript**（源码在 `web-react/`，构建产物落在 `web/` 由 Rust 本地服务承载），
+`bun run web:check` 做类型检查、`bun run web:build` 出产物；PWA 远程访问页共用同一套 React 组件。
 
 ### 打包产物（目标机器无需 Python / Bun）
 
@@ -78,7 +81,7 @@ bun run package -- --skip-build --no-msi   # 复用已有 exe，只重出 ZIP
 - 两种形态都只有 `magic-video.exe` 一个可执行文件：主窗口、托盘守护（`--daemon`）、构建自检（`--selftest`）复用它；开机自启和托盘菜单会自动选择源码版或打包版的启动命令。
 - **资源与数据分离**：网页、内置词典、文档随程序分发（只读），数据库单独放用户可写目录，升级或重装不会丢播放记录。可用环境变量 `MAGIC_VIDEO_DATA_DIR` 显式指定数据目录。
 - 首次构建需联网下载 WiX 3.14 工具包（约 40 MB，落在 `build/tools/`），`build/` 与 `dist/` 均不入库。
-- **升级安装**：直接双击新版 MSI 即可自动替换旧版；数据库在 `D:\magicvideo`（不在安装目录），播放记录完整保留。新版已关闭 WebView2 持久缓存并给 `app.js` 加版本串，避免升级后仍显示旧界面。
+- **升级安装**：直接双击新版 MSI 即可自动替换旧版；数据库在 `D:\magicvideo`（不在安装目录），播放记录完整保留。新版已关闭 WebView2 持久缓存，前端资源带内容哈希文件名，避免升级后仍显示旧界面。
 - **安装路径会被记住**：安装向导里的目标是默认的 `%LOCALAPPDATA%\Programs\Magic Video`，可以改成任意目录（例如 `D:\Apps\Magic Video`）；装好后实际路径写进 `HKCU\Software\Magic Video\InstallPath`，下次升级自动装回同一位置，不用每次重选。**旧版本（0.1.5 之前）没有记这个值**，所以第一次升级仍落到默认目录，之后开始生效。
 - **「应用和功能」里的安装位置**会显示真实目录（`ARPINSTALLLOCATION` 由安装包写入），不再是空白。
 - **数据目录默认值**：源码版与打包版统一为 `D:\magicvideo`（`app/config.py::DEFAULT_DATA_DIR`），守护进程与开机自启也走同一默认值；`./start` 会显式 export 同一路径以便守护继承。旧 `%APPDATA%\Magic Video` 目录保留未删除，可随时回滚。
@@ -421,7 +424,9 @@ v0.1.3 起，软件可以把**开发流程、自测结果、优化路线图、�
 bun run test                       # 日常增量门禁（按 git 变更自动映射）
 bun run test --list                # 只看映射，不跑
 bun run test --module tests.test_api  # 追加指定模块
-bun run check                      # compileall + node --check web/app.js
+bun run check                      # compileall + TypeScript 类型检查（web:check）
+bun run web:build                  # 构建 React 前端到 web/
+bun run web:check                  # 仅 React TypeScript 类型检查
 
 # 底层等价命令（构建脚本仍可直接调用）
 python run_changed_tests.py

@@ -14,7 +14,21 @@
     "test": "bun scripts/tasks.mjs test",
     "test:list": "bun scripts/tasks.mjs test --list",
     "check": "bun scripts/tasks.mjs check",
+    "web:build": "bun scripts/tasks.mjs web:build",
+    "web:check": "bun scripts/tasks.mjs web:check",
     "selftest": "bun scripts/tasks.mjs selftest",
     "restore": "bun scripts/restore.mjs"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

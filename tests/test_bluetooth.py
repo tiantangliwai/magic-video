@@ -12,6 +12,7 @@ from unittest import mock
 
 from app import api, bluetooth as bt, config
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -132,27 +133,27 @@ class BluetoothSettingsWhitelistTests(IsolatedDbTestCase):
 class BluetoothFrontendContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-        cls.html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        cls.js = frontend_js()
+        cls.html = cls.js  # React 源码：组件同文件或同工程，静态契约按源码校验
 
     def test_setting_input_and_save_key(self):
-        self.assertIn('id="set-bluetooth_speaker_name"', self.js)
+        self.assertIn("input('bluetooth_speaker_name',", self.js)
         self.assertIn("'bluetooth_speaker_name'", self.js)
 
     def test_play_paths_consume_bluetooth_tip(self):
         # 非内嵌与内嵌两条起播路径都要消费 bluetooth 字段
-        self.assertGreaterEqual(self.js.count("handleBluetoothTip(r.bluetooth)"), 2)
+        self.assertGreaterEqual(self.js.count("handleBt(r.bluetooth)"), 4)
 
     def test_alert_actions_wired(self):
-        for action in ("bt-open-settings", "bt-dismiss"):
-            self.assertIn(f"data-action=\"{action}\"", self.html)
-            self.assertIn(f"case '{action}'", self.js)
-        self.assertIn("data-action=\"bt-open-settings\"", self.html)
-        self.assertIn("open_bluetooth_settings", self.js)
+        self.assertIn("call('open_bluetooth_settings')", self.js)
+        self.assertIn("打开蓝牙设置", self.js)
+        self.assertIn("setBtAlert({ show: false", self.js)
+        self.assertIn("知道了", self.js)
 
     def test_alert_container_present(self):
-        self.assertIn('id="btAlert"', self.html)
-        self.assertIn("打开蓝牙设置", self.html)
+        self.assertIn("btAlert.show", self.js)
+        self.assertIn('className="bt-alert"', self.js)
+        self.assertIn("打开蓝牙设置", self.js)
 
 
 if __name__ == "__main__":

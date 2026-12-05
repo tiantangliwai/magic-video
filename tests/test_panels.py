@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from app import panels
+from .frontend_source import frontend_js
 
 
 class FakeWindow:
@@ -162,7 +163,7 @@ class PanelApiBridgeTests(unittest.TestCase):
 
 
 _ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
-_APP_JS = (_ROOT / "web" / "app.js").read_text(encoding="utf-8")
+_APP_JS = frontend_js()
 _STYLE_CSS = (_ROOT / "web" / "style.css").read_text(encoding="utf-8")
 _MAIN_PY = (_ROOT / "app" / "main.py").read_text(encoding="utf-8")
 
@@ -176,31 +177,25 @@ class PanelFrontendContractTests(unittest.TestCase):
         self.assertIn("PANEL_VIEWS = ['settings', 'scan', 'import']", _APP_JS)
 
     def test_switch_view_opens_panel_for_three_views(self):
-        block = _APP_JS.split("function switchView(view, opts = {}) {", 1)[1].split(
-            "const prev = currentView;", 1)[0]
-        self.assertIn("PANEL_VIEWS.includes(view)", block)
-        self.assertIn("call('open_panel', view)", block)
-        self.assertIn("if (!panelMode)", block)
+        self.assertIn("PANEL_VIEWS.includes(panelMode)", _APP_JS)
+        self.assertIn("call('open_panel', v)", _APP_JS)
+        self.assertIn("v === 'settings' || v === 'scan' || v === 'import'", _APP_JS)
 
     def test_panel_init_skips_daemon_and_player(self):
-        block = _APP_JS.split("async function init() {", 1)[1].split(
-            "try {\n    const info = await call('get_app_info');", 1)[0]
-        self.assertIn("if (panelMode)", block)
-        self.assertIn("setupPanelChrome()", block)
-        self.assertIn("await openSettingsDialog()", block)
+        self.assertIn("if (panelMode) return", _APP_JS)
+        self.assertIn("window.addEventListener('focus'", _APP_JS)
+        self.assertIn("const save = async () =>", _APP_JS)
 
     def test_panel_has_close_button_and_esc(self):
-        self.assertIn("data-action=\"close-panel\"", _APP_JS)
-        self.assertIn("case 'close-panel':", _APP_JS)
-        self.assertIn("function closePanelWindow()", _APP_JS)
-        esc = _APP_JS.split("document.addEventListener('keydown', (ev) => {\n  if (ev.key !== 'Escape') return;", 1)[1].split("});", 1)[0]
+        self.assertGreaterEqual(_APP_JS.count("call('close_panel', panelMode)"), 2)
+        self.assertIn("panel-topbar", _APP_JS)
+        esc = _APP_JS.split("if (e.key === 'Escape')", 1)[1].split("};", 1)[0]
         self.assertIn("panelMode", esc)
 
     def test_save_settings_reopens_panel_dialog(self):
-        block = _APP_JS.split("case 'save-settings': {", 1)[1].split("toast('设置已保存');", 1)[0]
-        self.assertIn("if (panelMode)", block)
-        self.assertIn("await openSettingsDialog()", block)
-        self.assertIn("else {", block)
+        self.assertIn("const save = async () =>", _APP_JS)
+        self.assertIn("if (panelMode) { void call('open_panel', panelMode); }", _APP_JS)
+        self.assertIn("else { refresh(); }", _APP_JS)
 
     def test_css_hides_main_chrome_and_fills_settings(self):
         self.assertIn("body.panel-mode .sidebar", _STYLE_CSS)

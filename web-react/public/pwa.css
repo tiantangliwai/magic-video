@@ -1,0 +1,136 @@
+/* Magic Video PWA · iPhone 竖屏适配
+ * 只在 ≤640px 生效，桌面 pywebview 窗口（≥800px）完全不受影响。
+ * 针对 iPhone 15 Pro（逻辑宽 393pt）：侧栏改底部横向 tab、内容占满宽度、
+ * 顶部让开灵动岛/状态栏、统计与卡片改成适合窄屏的列数。
+ */
+@media (max-width: 640px) {
+  html, body { height: 100dvh; }
+  body { overflow: hidden; }
+
+  /* black-translucent 状态栏下内容会顶到灵动岛，显式让开安全区 */
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  /* 侧栏 → 底部固定横向可滚动 tab */
+  .sidebar {
+    order: 2;
+    width: 100%;
+    height: auto;
+    flex: none;
+    display: flex;
+    flex-direction: row;
+    gap: 0;
+    overflow: hidden;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    border-right: none;
+    border-top: 1px solid var(--border, #3a4150);
+  }
+  .sidebar .brand, .sidebar .side-foot, .sidebar .sidebar-foot, .sidebar .daemon-status { display: none; }
+
+  /* 关键修复：#mainNav 在桌面是 flex-direction:column（style.css:76），
+     手机下必须改成 row 才会变成横向 tab，否则 11 个导航项竖排把底部撑爆。 */
+  #mainNav.nav, .sidebar #mainNav {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: row;
+    align-items: stretch;
+    min-width: 0;
+    min-height: 0;
+    gap: 2px;
+    padding: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  #mainNav::-webkit-scrollbar { display: none; }
+  #mainNav .nav-item {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 56px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 8px 5px;
+    font-size: 10.5px;
+    line-height: 1.2;
+    text-align: center;
+    white-space: nowrap;
+    border-radius: 9px;
+  }
+  #mainNav .nav-icon { width: 24px; height: 24px; }
+  #mainNav .nav-icon svg { width: 15px; height: 15px; }
+
+  /* 主区占满宽度，顶栏瘦身：标题副标题在窄屏隐藏，只留标题 + 主题按钮 */
+  .main, .app-main, #main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: auto;
+    min-height: 50px;
+    flex: none;
+    flex-wrap: nowrap;
+    padding: 8px 14px;
+    gap: 8px;
+  }
+  .topbar-title { min-width: 0; flex: 1; }
+  .topbar-title h2 { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar-title p { display: none; }
+  .topbar-right { flex: none; flex-wrap: nowrap; gap: 6px; }
+  .theme-btn #themeLabel { display: none; }
+
+  /* 内容区：底部多留白，避免最后一行被 tab 挡住 */
+  .content { padding: 12px 12px 28px; -webkit-overflow-scrolling: touch; }
+
+  /* 顶部播放控制条在手机上隐藏：播放走独立播放页，控制条在那里 */
+  #playerBar { display: none !important; }
+  #embedToggle, #playerChip { display: none !important; }
+  .player-stage { display: none !important; }
+
+  /* 统计卡：桌面 4 列在 393pt 下每格仅 ~85px，数字会挤；改 2×2 */
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-bottom: 14px; }
+  .stat { padding: 12px 14px; }
+  .stat .value { font-size: 22px; }
+
+  /* 双列表单在窄屏改单列 */
+  .grid-2 { grid-template-columns: 1fr; gap: 10px; }
+  .field-inline { flex-direction: column; align-items: stretch; }
+
+  /* 卡片墙：强制两列（桌面 --poster-cols 可能是 3~5，窄屏不适用），封面铺满 */
+  .poster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px;
+  }
+  :root { --poster-min: 0px; }
+  .poster-card { border-radius: 10px; }
+
+  /* 表格横向可滚动，不挤压 */
+  table { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .table-wrap { max-height: none; }
+
+  /* 设置浮层在手机上全屏，分类改顶部横向滚动，内容区占满 */
+  .modal-dialog, #settingsModal .modal-card, .settings-shell {
+    width: 100vw !important; max-width: 100vw !important;
+    height: 100dvh !important; max-height: 100dvh !important;
+    border-radius: 0 !important;
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .settings-body { flex-direction: column; }
+  .settings-nav {
+    flex: none !important;
+    width: 100% !important;
+    flex-basis: auto !important;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .settings-pane { min-width: 0; overflow-x: hidden; }
+  .settings-foot .hint { display: none; }
+
+  .toast { max-width: calc(100vw - 24px); }
+}

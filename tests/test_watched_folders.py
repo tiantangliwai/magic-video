@@ -16,6 +16,7 @@ from unittest import mock
 from app import db, file_ops, importer, watchlist
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -252,14 +253,13 @@ class WatchedFolderFrontendTests(unittest.TestCase):
     """静态契约：卡片墙 / 表格共用按钮，且只把 id 交给后端。"""
 
     def setUp(self):
-        self.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        self.js = frontend_js()
         self.api = (ROOT / "app/api.py").read_text(encoding="utf-8")
         self.ops = (ROOT / "app/file_ops.py").read_text(encoding="utf-8")
 
     def test_button_action_and_api_are_wired(self):
-        for token in ("watchedFolderButton", 'data-action="open-watched-folder"',
-                      "case 'open-watched-folder'", "open_watched_folder",
-                      "watched_folders", "watchedFolders", "打开文件夹"):
+        for token in ("openFolder", "open_watched_folder", "call<any>('watched_folders')",
+                      "folders", "打开文件夹"):
             self.assertIn(token, self.js)
         for token in ("def watched_folders", "def open_watched_folder",
                       "def _watched_folder_for"):
@@ -267,14 +267,14 @@ class WatchedFolderFrontendTests(unittest.TestCase):
         self.assertIn("def is_safe_directory", self.ops)
 
     def test_only_item_id_is_sent_to_backend(self):
-        self.assertIn("call('open_watched_folder', Number(id))", self.js)
+        self.assertIn("call('open_watched_folder', num(id))", self.js)
         self.assertNotIn("open_watched_folder', path", self.js)
         self.assertNotIn("os.startfile", self.js)
 
     def test_both_views_use_the_shared_button(self):
         # 定义 1 次 + 表格 1 次 + 卡片墙 1 次
-        self.assertGreaterEqual(self.js.count("watchedFolderButton("), 3)
-        self.assertIn("call('watched_folders')", self.js)
+        self.assertGreaterEqual(self.js.count("openFolder"), 3)
+        self.assertIn("call<any>('watched_folders')", self.js)
 
     def test_folder_api_failure_degrades_to_hidden_button(self):
-        self.assertIn("call('watched_folders').catch", self.js)
+        self.assertIn("call<any>('watched_folders').catch", self.js)

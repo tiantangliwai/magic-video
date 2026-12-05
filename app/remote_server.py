@@ -334,7 +334,10 @@ class RemoteHandler(BaseHTTPRequestHandler):
             parts = urlsplit(self.path)
             path = unquote(parts.path)
             query = parse_qs(parts.query, keep_blank_values=True)
-            if self.command in ("GET", "HEAD") and path in PUBLIC_PATHS:
+            # React 构建产物在 /assets/ 下；文件名带内容哈希，不含任何本机数据。
+            if self.command in ("GET", "HEAD") and (
+                path in PUBLIC_PATHS or path.startswith("/assets/")
+            ):
                 return self._static(path, head)
             if path == "/api/bridge" and self.command == "POST":
                 return self._bridge(query)

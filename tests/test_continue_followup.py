@@ -11,6 +11,7 @@ from pathlib import Path
 from app import db
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -143,14 +144,14 @@ class ContinueFollowupTests(IsolatedDbTestCase):
 
 class FollowupFrontendTests(unittest.TestCase):
     def test_cards_render_next_episode_badge(self):
-        js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("after_completed", js)
         self.assertIn("播放下一集", js)
         self.assertIn("接第", js)
 
     def test_dismiss_uses_source_completion_for_followups(self):
         """伪条目的移除按钮必须传 from_file_id（完成记录），否则会「找不到」。"""
-        js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        js = frontend_js()
         self.assertIn("follow && r.from_file_id", js)
 
 

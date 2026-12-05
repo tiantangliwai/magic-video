@@ -12,6 +12,7 @@ from unittest import mock
 from app import config, db, runtime
 from app.api import Api
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -179,24 +180,22 @@ class RemoteControlsFrontendTests(IsolatedDbTestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
         cls.js_src = cls.js
 
     def test_process_page_has_remote_card(self):
-        block = self.js.split("async function renderProcesses()", 1)[1].split(
-            "const RENDERERS =", 1)[0]
-        for token in ("iPhone 远程服务", "id=\"procRemoteState\"", "id=\"procRemoteAddr\"",
-                      "proc-remote-save", "proc-remote-start", "proc-remote-stop"):
-            self.assertIn(token, block)
+        for token in ("iPhone 远程服务", "remoteSave()",
+                      "remoteAction('start_remote')", "remoteAction('stop_remote')"):
+            self.assertIn(token, self.js)
 
     def test_action_dispatch_has_remote_cases(self):
-        for token in ("case 'proc-remote-save'", "case 'proc-remote-start'",
-                      "case 'proc-remote-stop'", "call('start_remote')", "call('stop_remote')"):
+        for token in ("remoteAction('start_remote')", "remoteAction('stop_remote')",
+                      "remoteSave()", "call('save_settings', data)"):
             self.assertIn(token, self.js)
 
     def test_status_pipeline_carries_remote(self):
-        self.assertIn("remote: st.remote || {}", self.js)
-        self.assertIn("function renderRemoteStatus()", self.js)
+        self.assertIn("remote: s.remote || {}", self.js)
+        self.assertIn("rem.running", self.js)
 
     def test_no_forbidden_start_daemon_token(self):
         # test_daemon_autostart.py:373 禁止出现 start-daemon（连字符）
@@ -208,7 +207,8 @@ class RemoteControlsFrontendTests(IsolatedDbTestCase):
         self.assertIn("stop_remote: function ()", src)
 
     def test_pwa_hides_controls_on_phone(self):
-        self.assertIn("window.__MAGIC_PWA_SERVED__", self.js)
+        self.assertIn("(window as any).__MAGIC_PWA_SERVED__", self.js)
+        self.assertIn("pwaServed ? null :", self.js)
 
 
 class RemoteCommandTests(IsolatedDbTestCase):

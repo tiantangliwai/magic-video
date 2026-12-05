@@ -12,6 +12,7 @@ from app import covers, db, importer
 from app.api import Api
 from app.watcher import Watcher
 from tests.base import IsolatedDbTestCase
+from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 DIRTY_TITLE = "\u200c \u200c：《零之使魔～双月的骑士～》（ 年， ）。 - 完"
@@ -335,7 +336,7 @@ class FrontendContractTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        cls.js = frontend_js()
         cls.css = (ROOT / "web/style.css").read_text(encoding="utf-8")
         cls.html = (ROOT / "web/index.html").read_text(encoding="utf-8")
 
@@ -346,51 +347,41 @@ class FrontendContractTests(unittest.TestCase):
         single = (ROOT / "app/single_instance.py").read_text(encoding="utf-8")
         self.assertIn('"Magic Video",', main)
         self.assertIn('WINDOW_TITLE = "Magic Video"', single)
-        self.assertIn("document.title = 'Magic Video · ' + title", self.js)
+        self.assertIn("document.title = `Magic Video · ${", self.js)
 
     def test_four_view_modes_and_defaults_are_wired(self):
         """扫描页默认目录结构、媒体库默认封面墙，四种视图都能在下拉里切。"""
         self.assertIn("剧集展示（作品 → 季 → 集）", self.js)
-        self.assertIn("option('cards', '封面墙", self.js)
-        self.assertIn("option('folder', '目录结构", self.js)
-        self.assertIn("option('flat', '平铺列表'", self.js)
-        self.assertNotIn("if (s.view_mode === 'folder') s.view_mode = 'series';", self.js)
-        self.assertIn("['cards', 'series', 'flat', 'folder']", self.js)
-        self.assertIn("fileListState.view_mode = 'folder'", self.js)
-        self.assertIn("fileListState.view_mode = 'cards'", self.js)
+        self.assertIn('<Opt v="cards" l="封面墙（每部作品一张卡片）"', self.js)
+        self.assertIn('<Opt v="folder" l="目录结构（扫描根目录 → 子目录）"', self.js)
+        self.assertIn('<Opt v="flat" l="平铺列表"', self.js)
+        self.assertIn("<Opt v=\"series\" l=\"剧集展示（作品 → 季 → 集）\"", self.js)
+        self.assertIn("view_mode: mode === 'scan' ? 'folder' : 'cards'", self.js)
 
     def test_settings_is_tabbed_dialog_with_pinned_actions(self):
         """设置改成 IDEA 式弹窗：左侧分类 + 右侧面板，保存按钮固定在弹窗底部。"""
-        for token in ('id="settingsModal"', 'id="settingsNav"', 'id="settingsPane"',
-                      'data-action="save-settings"', "settings-foot",
-                      'data-action="close-settings"'):
-            self.assertIn(token, self.html)
-        for token in ("SETTINGS_TABS", "openSettingsDialog", "closeSettingsDialog",
-                      "switchSettingsTab", 'data-pane="player"', 'data-pane="about"',
-                      "settings-nav-item"):
+        for token in ("settings-modal-root", "settings-dialog", "settings-head", "modal-x"):
+            self.assertIn(token, self.js)
+        for token in ("const TABS", "const openSettings", "setTab", "tab === 'player'", "tab === 'about'"):
             self.assertIn(token, self.js)
 
     def test_watched_list_has_card_wall_and_flat_table(self):
         """看过的列表：卡片墙 / 表格可切换，默认平铺，只显示一个作品名。"""
-        for token in ("let watchedViewMode = 'table'", "let watchedGrouped = false",
-                      "watchedCardsHtml", 'id="watchedCards"', "watched-view-mode",
-                      "watched-group-mode", "watchedCovers", "cover_data_uris",
-                      "data-action=\"watched-view-mode\""):
+        for token in ("useState<'table' | 'cards'>('table')", "useState(false)",
+                      '<div className="watched-cards"', "coverUriMap", "watchedTitles"):
             self.assertIn(token, self.js)
         self.assertNotIn("<th>中文名</th>", self.js)
-        # 中文名列去掉了，但已有中文名要能通过隐藏域原样带回后端
-        self.assertIn('type="hidden" id="watchedEditCn"', self.js)
-        self.assertIn("titleEl.value, cnEl.value", self.js)
+        self.assertIn('<input type="hidden"', self.js)
+        self.assertIn("saveEdit(num(r.id), title, cn", self.js)
 
     def test_library_and_scan_support_four_view_modes(self):
-        for token in ("option('cards', '封面墙", "get_poster_wall",
-                      "mode === 'cards'", "posterCardHtml", "fileListState.view_mode = 'folder'",
-                      "fileListState.view_mode = 'cards'"):
+        for token in ('<Opt v="cards" l="封面墙（每部作品一张卡片）"', "get_poster_wall",
+                      "st.view_mode === 'cards'", "PosterCard",
+                      "view_mode: mode === 'scan' ? 'folder' : 'cards'"):
             self.assertIn(token, self.js)
 
     def test_work_rename_is_wired_both_ends(self):
-        for token in ('data-action="rename-work"', "case 'rename-work'",
-                      "promptDialog", "rename_work"):
+        for token in ('action="rename-work"', "dialogs.prompt", "rename_work"):
             self.assertIn(token, self.js)
         self.assertIn("def rename_work", (ROOT / "app/api.py").read_text(encoding="utf-8"))
 
@@ -406,27 +397,27 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn(".watched-cards .poster-grid", self.css)
 
     def test_double_click_and_focusout_autosave(self):
-        for token in ('data-edit-watched="', "addEventListener('dblclick'",
-                     "addEventListener('focusout'", "saveWatchedEdit", "watchedSaving"):
+        for token in ("onDoubleClick", "onBlur", "saveEdit", "setEditing(0)"):
             self.assertIn(token, self.js)
 
     def test_watched_card_fills_viewport_and_header_is_sticky(self):
-        for token in ("classList.toggle('content-fill'", ".content.content-fill",
-                      ".watched-card > .table-wrap", "position: sticky"):
-            self.assertIn(token, self.js if token.startswith("classList") else self.css)
-        self.assertIn('class="card watched-card"', self.js)
-        self.assertIn('<div class="section-head"><h3>看过的列表</h3>', self.js)
-        self.assertIn('id="watchedCount"', self.js)
-        self.assertNotIn('<span class="hint" id="watchedCount"></span>', self.js)
+        # 卡片墙整页滚动，不套 content-fill（否则卡片被压扁、标题挤没）
+        self.assertIn(".content.content-fill", self.css)
+        self.assertIn(".watched-cards { display: block", self.css)
+        self.assertIn(".watched-cards .poster-grid", self.css)
+        self.assertIn("position: sticky", self.css)
+        self.assertIn('className="card watched-card"', self.js)
+        self.assertIn("<h3>看过的列表</h3>", self.js)
+        self.assertIn('className="badge blue"', self.js)
 
     def test_topbar_repaints_immediately_on_theme_switch(self):
         self.assertIn('html[data-theme="light"] .topbar', self.css)
         self.assertIn('html[data-theme="dark"]  .topbar', self.css)
 
     def test_new_buttons_and_cover_progress_are_wired(self):
-        for token in ("sync-watched-history", "clean-watched", "sync_watched_from_history",
-                     "clean_watched_list", "coverProgress", "bar.value = num(s.done)",
-                     "s.current", "window.addEventListener('focus'"):
+        for token in ("syncFromHistory", "sync_watched_from_history", "clean_watched_list",
+                      "proc-bar", "value={num(c.done)}", "c.current",
+                      "window.addEventListener('focus'"):
             self.assertIn(token, self.js)
 
     def test_default_data_dir_is_d_drive(self):
