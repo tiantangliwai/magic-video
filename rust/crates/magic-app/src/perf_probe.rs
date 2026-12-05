@@ -212,3 +212,32 @@ fn parallel_prewarm_critical_path_on_test_db() {
     let _ = h_watch.join();
     let _ = h_misc.join();
 }
+
+/// 上一集/下一集真链回归：对测试库实跑 player_adjacent，锁定相邻集 file_id。
+/// 静态契约只能检查 API 名，mock 浏览器会把假结果当成通过；这里跑真实 Rust 逻辑，
+/// 防止「按钮点了没用」再次回归。在 data/_test 临时副本上运行，结束删除；绝不碰正库。
+#[test]
+fn player_adjacent_returns_neighbours_on_test_db() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let source = root.join("data/_test");
+    assert!(source.join("library.db").is_file(), "缺少隔离测试库");
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let data_dir = std::env::temp_dir().join(format!("magic-video-adjacent-{stamp}"));
+    fs::create_dir_all(&data_dir).unwrap();
+    let _guard = TempDb(data_dir.clone());
+    fs::copy(source.join("library.db"), data_dir.join("library.db")).unwrap();
+
+    let mctx = crate::misc_api::MiscCtx::new(&data_dir);
+    let neighbour = |fid: i64, dir: &str| -> Value {
+        let got = crate::misc_api::dispatch(&mctx, "player_adjacent", &[json!(fid), json!(dir)]);
+        let (ok, value) = got.expect("player_adjacent 必须被 misc dispatch 注册");
+        assert!(ok, "player_adjacent({fid}, {dir}) 应成功：{value}");
+        assert_eq!(value.get("ok").and_then(|v| v.as_bool()), Some(true), "{value}");
+        value
+    };
+    // 测试库 id 5..=12 是同一部剧的连续 12 集（title_guess 带 [01][02]…）。
+    assert_eq!(neighbour(5, "next").get("file_id").and_then(|v| v.as_i64()), Some(6));
+    assert_eq!(neighbour(6, "prev").get("file_id").and_then(|v| v.as_i64()), Some(5));
+    assert_eq!(neighbour(6, "next").get("file_id").and_then(|v| v.as_i64()), Some(7));
+    assert_eq!(neighbour(10, "next").get("file_id").and_then(|v| v.as_i64()), Some(11));
+}

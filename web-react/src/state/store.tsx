@@ -302,8 +302,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [toast, syncPlayerBar]);
 
   const playerAdjacent = useCallback(async (dir: 'prev' | 'next') => {
-    if (!playing.fileId) { toast('请先从媒体库或剧集墙播放一集', false); return; }
-    const r = await call<any>('player_adjacent', playing.fileId, dir).catch(() => ({ ok: false }));
+    // 冷启动 / 外部启动 PotPlayer 时 playing.fileId 可能还没同步，先主动拉一次真实状态，
+    // 避免按钮在 3 秒轮询到达前误报「请先从媒体库播放」。
+    let fid = playing.fileId;
+    if (!fid) {
+      const s = await call<any>('get_player_status').catch(() => null);
+      const live = typeof s?.file_id === 'number' ? s.file_id : null;
+      if (live) {
+        fid = live;
+        setPlaying((prev) => ({ ...prev, fileId: live,
+          title: (typeof s?.title_cn === 'string' && s.title_cn) ? s.title_cn : prev.title }));
+      }
+    }
+    if (!fid) { toast('请先从媒体库或剧集墙播放一集', false); return; }
+    const r = await call<any>('player_adjacent', fid, dir).catch(() => ({ ok: false }));
     if (!r.ok) { toast(r.error || '没有相邻剧集', false); return; }
     toast(`${dir === 'prev' ? '上一集' : '下一集'}：${r.title}（${r.index}/${r.total}）`);
     await playId(r.file_id, true);
@@ -342,6 +354,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const s = await call<any>('get_player_status');
       setPlayerAvailable(!!s.available);
+      // 上一集/下一集按钮依赖 playing.fileId。PotPlayer 自己换集、外部启动或应用重启后，
+      // 前端不会收到 playId 的 setPlaying，fileId 会过时/为 null → 按钮看似「没用」。
+      // 后端 get_player_status 已从当前媒体反查 file_id，这里同步回来（仅变化时更新，
+      // 避免每 3 秒重渲染）；file_id 为空时保留现状，不误清外部路径播放的状态。
+      const sid = typeof s?.file_id === 'number' ? s.file_id : null;
+      if (sid != null) {
+        setPlaying((prev) => {
+          if (prev.fileId === sid) return prev;
+          return { ...prev, fileId: sid,
+            title: (typeof s?.title_cn === 'string' && s.title_cn) ? s.title_cn : prev.title };
+        });
+      }
     } catch (_) { /* 忽略 */ }
   }, []);
   void updatePlayerChip;
