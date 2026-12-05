@@ -64,6 +64,7 @@ interface AppCtx {
   setPlaying: (p: Playing) => void;
   playerAvailable: boolean;
   setPlayerAvailable: (v: boolean) => void;
+  playerStatus: any;
   subtitles: any[];
   setSubtitles: (v: any[]) => void;
   currentSubtitle: string;
@@ -119,6 +120,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [stageZoom, setStageZoom] = useState(false);
   const [playing, setPlaying] = useState<Playing>({ fileId: null, path: null, title: '' });
   const [playerAvailable, setPlayerAvailable] = useState(false);
+  // 播放器实时状态（position_ms / duration_ms / percent / state / healthy / title_cn）。
+  // 由 3 秒轮询 updatePlayerChip 刷新，订阅它的「正在播放」进度条会随之自动更新，
+  // 不再只在手动刷新（refreshKey）时才动。
+  const [playerStatus, setPlayerStatus] = useState<any>({});
   const [subtitles, setSubtitles] = useState<any[]>([]);
   const [currentSubtitle, setCurrentSubtitle] = useState('');
   const [toasts, setToasts] = useState<{ id: number; msg: string; ok: boolean }[]>([]);
@@ -354,6 +359,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const s = await call<any>('get_player_status');
       setPlayerAvailable(!!s.available);
+      // 同步完整实时状态给订阅者（「正在播放」进度条）：每 3 秒自动刷新，
+      // 不再只在手动刷新时更新。字段浅比较，无变化不触发重渲染。
+      setPlayerStatus((prev) => {
+        const next = s || {};
+        const keys = ['available', 'title_cn', 'media_name', 'position_ms', 'duration_ms',
+          'percent', 'state', 'healthy', 'file_id'];
+        const changed = keys.some((k) => prev[k] !== next[k]);
+        return changed ? next : prev;
+      });
       // 上一集/下一集按钮依赖 playing.fileId。PotPlayer 自己换集、外部启动或应用重启后，
       // 前端不会收到 playId 的 setPlaying，fileId 会过时/为 null → 按钮看似「没用」。
       // 后端 get_player_status 已从当前媒体反查 file_id，这里同步回来（仅变化时更新，
@@ -429,7 +443,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     theme, toggleTheme, posterColumns, setPosterColumns,
     embeddedMode, setEmbeddedMode, refreshEmbedState,
     stageActive, stageTitle, openStage, closeStage, stageZoom, toggleStageZoom,
-    playing, setPlaying, playerAvailable, setPlayerAvailable,
+    playing, setPlaying, playerAvailable, setPlayerAvailable, playerStatus,
     subtitles, setSubtitles, currentSubtitle, setCurrentSubtitle,
     toast, toasts, dialogs, refreshKey, refresh, panelMode, pwaServed,
     refreshDaemon, daemonRunning, daemonBootUntil, playId, playPath, playerControl, playerAdjacent,

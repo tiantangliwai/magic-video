@@ -114,6 +114,30 @@ class UiOpenPerfContractTests(unittest.TestCase):
         self.assertIn("base_url.trim().is_empty()", data_uris)
         self.assertNotIn("cover_url(&name", data_uris)
 
+    def test_playback_progress_auto_refreshes(self):
+        # 用户反馈：正在播放的进度、继续观看的进度只有手动刷新才更新。
+        # 修复：store 3 秒轮询同步完整 playerStatus 给订阅者；Home 用 playerStatus
+        # 渲染进度条；Home/Continue 按 8 秒轮询 get_continue_watching（守护 3 秒写库）。
+        store = read("web-react/src/state/store.tsx")
+        self.assertIn("playerStatus: any;", store)
+        self.assertIn("const [playerStatus, setPlayerStatus]", store)
+        self.assertIn("setPlayerStatus((prev) =>", store)
+        chip = store[store.index("const updatePlayerChip"):store.index("const refreshDaemon")]
+        self.assertIn("position_ms", chip)
+        self.assertIn("percent", chip)
+        self.assertIn("setPlayerStatus(", chip)
+        self.assertIn("updatePlayerChip(), 3000", store)
+
+        home = read("web-react/src/views/Home.tsx")
+        self.assertIn("playerStatus: st", home)
+        self.assertNotIn("call('get_player_status')", home)  # 不再单次拉取
+        self.assertIn("get_continue_watching", home)
+        self.assertIn("setInterval(() => load(false), 8000)", home)
+
+        cont = read("web-react/src/views/Continue.tsx")
+        self.assertIn("get_continue_watching", cont)
+        self.assertIn("setInterval(load, 8000)", cont)
+
 
 if __name__ == "__main__":
     unittest.main()

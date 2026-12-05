@@ -5,18 +5,24 @@ import { Btn, Empty, ProgressItem } from '../ui/common';
 import { shortDate } from '../utils/covers';
 
 export function ContinueView() {
-  const { refreshKey, refresh, toast, dialogs, playId } = useApp();
+  const { refreshKey, refresh, toast, dialogs, playId, panelMode } = useApp();
   const [list, setList] = useState<any[]>([]);
   const [done, setDone] = useState<any[]>([]);
 
+  // 进度由守护每 3 秒写入 DB；这里按 8 秒轮询自动刷新，不必等手动刷新。
   useEffect(() => {
     let alive = true;
-    Promise.all([call('get_continue_watching', 100), call('get_completed', 20)]).then(([a, b]) => {
-      if (!alive) return;
-      setList(a || []); setDone(b || []);
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [refreshKey]);
+    const load = () => {
+      Promise.all([call('get_continue_watching', 100), call('get_completed', 20)]).then(([a, b]) => {
+        if (!alive) return;
+        setList(a || []); setDone(b || []);
+      }).catch(() => {});
+    };
+    load();
+    if (panelMode) return () => { alive = false; };
+    const t = window.setInterval(load, 8000);
+    return () => { alive = false; window.clearInterval(t); };
+  }, [refreshKey, panelMode]);
 
   const reload = () => refresh();
 

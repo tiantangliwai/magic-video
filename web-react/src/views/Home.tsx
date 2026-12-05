@@ -5,25 +5,30 @@ import { Empty, ProgressItem, StatsBlock } from '../ui/common';
 import { fmtMs, num } from '../utils/covers';
 
 export function HomeView() {
-  const { setView, refreshKey } = useApp();
+  const { setView, refreshKey, playerStatus: st, panelMode } = useApp();
   const [s, setS] = useState<any>({});
   const [cont, setCont] = useState<any[]>([]);
-  const [st, setSt] = useState<any>({});
   const [loading, setLoading] = useState(true);
 
+  // 统计与「继续观看」列表：手动刷新即拉；另外按 8 秒轮询自动刷新。
+  // 后端守护每 poll_interval_sec=3 秒写一次进度，8 秒足以跟上且不会把 DB 查询打满。
+  // 「正在播放」进度条走 store.playerStatus（3 秒轮询），不在这里重复拉 get_player_status。
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    Promise.all([
-      call('get_stats'), call('get_continue_watching', 6), call('get_player_status'),
-    ]).then(([a, b, c]) => {
-      if (!alive) return;
-      setS(a || {}); setCont(b || []); setSt(c || {}); setLoading(false);
-    }).catch(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [refreshKey]);
+    const load = (first: boolean) => {
+      if (first) setLoading(true);
+      Promise.all([call('get_stats'), call('get_continue_watching', 6)]).then(([a, b]) => {
+        if (!alive) return;
+        setS(a || {}); setCont(b || []); setLoading(false);
+      }).catch(() => { if (alive) setLoading(false); });
+    };
+    load(true);
+    if (panelMode) return () => { alive = false; };
+    const t = window.setInterval(() => load(false), 8000);
+    return () => { alive = false; window.clearInterval(t); };
+  }, [refreshKey, panelMode]);
 
-  const playing = st.available ? (
+  const playing = st && st.available ? (
     <div className="card">
       <h3>正在播放</h3>
       <p className="hint">{st.title_cn || st.media_name} · {fmtMs(st.position_ms)} / {fmtMs(st.duration_ms)} ·
