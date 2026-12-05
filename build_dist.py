@@ -154,7 +154,8 @@ def stage_app(exe: Path) -> Path:
     STAGE.mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe, STAGE / APP_EXE)
     copy_tree(ROOT / "web", STAGE / "web")
-    copy_tree(ROOT / "app" / "data", STAGE / "app" / "data")
+    # 纯 Rust + React：内置词典已从 app/data/ 迁到 assets/data/（Rust 侧按此路径读取）。
+    copy_tree(ROOT / "assets" / "data", STAGE / "assets" / "data")
     covers = ROOT / "assets" / "covers"
     if covers.is_dir():
         copy_tree(covers, STAGE / "assets" / "covers")

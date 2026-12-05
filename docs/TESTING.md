@@ -9,6 +9,22 @@
 > - 前端：`bun run web:check` / `bun run web:build`；真机 UI 验收走 Chrome headless + CDP 注入 mock bridge（13 视图 + 按钮 + 截图 + 性能），启动自检 `magic-video.exe --selftest`
 > **下方带版本号的章节（v0.1.13 及更早）都是历史实测记录**，其中的 `app/*.py`、`cli.py`、`web/app.js`、`IsolatedDbTestCase`、`db_guard`、parity、709/1440 等用例数是当时的口径，保留以便追溯；当前一律以上述口径为准。
 
+### 0.0.1 v0.1.13 重出包（2026-12-05，纯 Rust + React 清理后）
+
+用户明确要求「重新出包」（发版白名单②），复用 v0.1.13 版本号替换旧产物（未升版本 / 未打 tag / 未推送）。
+
+| 门禁项 | 命令 | 实测结果 |
+|---|---|---|
+| 全量静态契约 | `python run_tests.py` | 64/64 全绿（0 失败 / 0 错误 / 0 跳过） |
+| 工具链检查 | `bun run check` | compileall + TypeScript 类型检查通过 |
+| Rust workspace | `cargo check --manifest-path rust/Cargo.toml --workspace` | 0 失败（仅 unused-dependency 警告） |
+| 一键出包 | `bun run package` | release 构建 → stage → selftest → ZIP → WiX MSI 全通过 |
+| 包内自检 | `build/rust-stage/magic-video.exe --selftest`（**不带 RES_DIR**） | `ok=true` / `dictionary=true` / `web_index=true` / `database=true` / `webview2=true` / `backend=rust` / `resource_dir=build/rust-stage` |
+
+产物：`dist/MagicVideo-0.1.13-win64-portable.zip`（11.9 MB）、`dist/MagicVideo-0.1.13-win64.msi`（11.5 MB）。包内核对：React bundle `main-C9PDfndp.js` 在 `web/assets/`、词典在 `assets/data/aliases_builtin.json`、封面与交付文档齐全、**零 `.py` / `python*.dll` / 旧 `app.js`**。
+
+出包前修复的打包链遗漏：`build_dist.py::stage_app` 仍复制已删的 `app/data` → 改为 `assets/data`；`installer/product.wxs` 版本真源注释改指 `rust/Cargo.toml`；删除失效的 `scripts/export_cover_snapshot.py`（`from app.snapshot import main` 会 ImportError，Rust `export_snapshot` 已取代）。
+
 ---
 
 ## 0.0 v0.1.13 发版门禁（2026-12-04）
