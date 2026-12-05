@@ -207,7 +207,7 @@ function Shell() {
                 : daemonRunning ? '后台记录运行中'
                   : (daemonBootUntil && Date.now() < daemonBootUntil ? '后台记录启动中…' : '后台记录已关闭 · 设置里可开启')}</span>
             </div>
-            <div className="version" id="versionText">v0.1.13</div>
+            <div className="version" id="versionText">v0.2.0</div>
           </div>
         </aside>
         <main className="main">

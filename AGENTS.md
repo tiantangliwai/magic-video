@@ -1,7 +1,7 @@
 # AGENTS.md · 给 AI Agent 的项目协作约定
 
 > 本文件是 **AI Agent 在本仓库工作时的第一优先级约定**。与直觉冲突时，以本文件为准。
-> 当前版本：**v0.1.13**（唯一真源 `rust/Cargo.toml` → `[workspace.package].version`，本文件与 README / CHANGELOG 必须同步）
+> 当前版本：**v0.2.0**（唯一真源 `rust/Cargo.toml` → `[workspace.package].version`，本文件与 README / CHANGELOG 必须同步）
 > 适用环境：Windows 10/11、Bun + Rust（cargo）+ Python 标准库工具链，项目根目录 `D:\project\magic video`
 
 > 🏗 **架构现状（2026-12-05 纯 Rust + React 清理后，最高优先级）**：生产链路与源码开发**都只剩 Rust 后端 + React 前端**。`app/` 全部 Python 后端模块、`run.py` / `daemon.py` / `cli.py` / `dev.py`、`rust/parity/`、PyO3 绑定**已删除**；前端已从原生 `web/app.js` 全量重写为 `web-react/`（Vite + React + TypeScript，构建产物落 `web/`）。仓库里的 Python 只剩**构建/测试工具链**（`build_dist.py` / `export_covers.py` / `run_tests.py` / `run_changed_tests.py` / `scripts/*.py` / `tests/*.py`），全部是读源码文本的静态契约检查，**不连接数据库、不进安装包**。下文所有带日期的决策表格与 `app/xxx.py`、`web/app.js`、`pywebview` 路径引用都是**历史背景记录**（保留以便追溯当时为什么定这条规则）；**当前实现一律以 Rust（`rust/crates/magic-app`）与 React（`web-react/src`）为准**，遇到冲突按本节口径处理。
@@ -231,14 +231,14 @@ magic-video.exe (Rust, tao + wry/WebView2)
 - 提交信息与回复里要如实区分「本地已提交」和「已推送到远端」，不能把未推送说成已推送。
 - 有未推送的本地提交时，只在回复里列出 commit 号提醒用户，**不要擅自代推**。
 
-**版本号只在发版时变**：两次发版之间的多个需求共用同一个 workspace version（当前 `0.1.13`），`tests/test_docs.py` 的版本一致性守护不会因日常提交而失败。不要为「记录进度」提前改版本或提前打 tag；已有 `v0.1.0`~`v0.1.13` 保持不动，不回溯、不删除。
+**版本号只在发版时变**：两次发版之间的多个需求共用同一个 workspace version（当前 `0.2.0`），`tests/test_docs.py` 的版本一致性守护不会因日常提交而失败。不要为「记录进度」提前改版本或提前打 tag；已有 `v0.1.0`~`v0.1.13` 保持不动，不回溯、不删除。
 
 ### 3.1 规则
 
 - 语义化版本 `MAJOR.MINOR.PATCH`；**唯一真源**是 `rust/Cargo.toml` 的 `[workspace.package].version`，禁止在其他代码里硬编码版本号（User-Agent 等一律引用该值）。
-- **版本阶段（用户 2026-11-15 确认）**：项目在完善前统一停留在 `0.1.0+`（0.1.x）阶段，**后续功能体系完善了再开 `0.2.0+`**；在此之前即使新增功能也只递增 PATCH。原 `0.2.0` / `0.3.0` / `0.4.0` 已回溯重编号为 `0.1.1` / `0.1.2` / `0.1.3`，git tag 同步重建，提交历史不变。
-- `PATCH`：0.1.x 阶段的日常迭代（bug / 测试 / 文档 / 小功能补齐）。
-- `MINOR`：**暂不启用**，待核心功能完善后整体跃迁到 `0.2.0`。
+- **版本阶段（用户 2026-11-15 确认，2026-12-05 起进入 0.2.x）**：0.1.x 阶段项目在完善前只递增 PATCH；**核心功能体系（纯 Rust + React、播放器控制、进度自动刷新）完善后，用户明确要求跃迁到 `0.2.0`**（2026-12-05）。原早期 `0.2.0` / `0.3.0` / `0.4.0` 曾回溯重编号为 `0.1.1` / `0.1.2` / `0.1.3`，git tag 同步重建，提交历史不变；本次 `v0.2.0` 是新的正式跃迁。
+- `PATCH`：0.1.x / 0.2.x 阶段的日常迭代（bug / 测试 / 文档 / 小功能补齐）。
+- `MINOR`：核心功能阶段跃迁时使用（本次 `0.1.13 → 0.2.0` 即此类）。
 - `MAJOR`：数据库结构不兼容、需求基线变更、界面形态更换。
 - git tag 格式 `vX.Y.Z`，打在对应的提交上。
 

@@ -1,4 +1,4 @@
-# 自测与单元测试报告 · v0.1.13
+# 自测与单元测试报告 · v0.2.0
 
 > 最新门禁：2026-12-05（纯 Rust + React 清理后）；环境：Windows 10 专业版 / Bun + cargo + Python 3.13 工具链 / Node 22 / SQLite 3.53 / Edge WebView2 157。
 > 本报告只记录**实际跑过的命令与真实输出**，未实测的能力不会写成「通过」。
@@ -8,6 +8,12 @@
 > - 推送 / 发版前：`bun run check`（compileall + TypeScript）+ `cargo check --manifest-path rust/Cargo.toml --workspace` + `python run_tests.py`（64/64）
 > - 前端：`bun run web:check` / `bun run web:build`；真机 UI 验收走 Chrome headless + CDP 注入 mock bridge（13 视图 + 按钮 + 截图 + 性能），启动自检 `magic-video.exe --selftest`
 > **下方带版本号的章节（v0.1.13 及更早）都是历史实测记录**，其中的 `app/*.py`、`cli.py`、`web/app.js`、`IsolatedDbTestCase`、`db_guard`、parity、709/1440 等用例数是当时的口径，保留以便追溯；当前一律以上述口径为准。
+
+### 0.0.2 v0.2.0 发版门禁（2026-12-05，从 0.1.x 跃迁）
+
+用户明确要求「作为 v0.2.0 版本提交并推送」（发版白名单①+②）。全量门禁：`python run_tests.py` **67/67**、`bun run check`（compileall + tsc）、`cargo check --workspace` 全绿。
+
+产物：`dist/MagicVideo-0.2.0-win64-portable.zip` + `dist/MagicVideo-0.2.0-win64.msi`；包内核对：唯一 bundle `main-BDQeJH-Z.js`（含进度自动刷新）、index 引用一致、`assets/data/aliases_builtin.json` 词典齐全、零 `.py` / `python*.dll` / 旧 `app.js`。进度自动刷新经 CDP 实测（正在播放 15→20→25→30、继续观看 18→26，全程无手动刷新），dev 与包内前端 explorer 真机截图完整渲染不白屏。
 
 ### 0.0.1 v0.1.13 重出包（2026-12-05，纯 Rust + React 清理后）
 

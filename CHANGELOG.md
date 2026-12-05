@@ -1,7 +1,31 @@
 # Changelog
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/) `MAJOR.MINOR.PATCH`。
-版本号的唯一真源是 `app/__init__.py`；发版清单与同步规则见 `AGENTS.md` 第 3 节。
+版本号的唯一真源是 `rust/Cargo.toml` 的 `[workspace.package].version`；发版清单与同步规则见 `AGENTS.md` 第 3 节。
+
+---
+
+## [0.2.0] - 2026-12-05
+
+**主题：核心功能体系完善后的首个正式版本（从 0.1.x 跃迁）。** 交付纯 Rust 后端 + React 前端的桌面应用，并修复开发启动白屏与进度不刷新两个影响日常使用的问题。
+
+### Added
+
+- **进度自动刷新**：「正在播放」进度随播放器状态 3 秒轮询自动更新；「继续观看」列表 8 秒轮询自动重拉 DB 进度，不再需要手动刷新。store 新增 `playerStatus` 全量状态，Home / Continue 视图订阅；`tests/test_ui_open_perf.py` 加契约守护。
+
+### Changed
+
+- **版本阶段跃迁**：按用户确认，核心功能完善后从 `0.1.x` 进入 `0.2.x`；AGENTS / README 的版本阶段口径同步更新。
+- **打包暂存目录精确同步**：`build_dist.py::copy_tree` 新增 `prune`，`web/`（Vite `emptyOutDir` 整体重建产物）复制时同步删除暂存里已不存在的旧 bundle，避免陈旧 JS 混进安装包；`tests/test_app_icon.py` 加守护。
+
+### Fixed
+
+- **`bun dev` 白屏**：工具链直接 spawn 的进程被注入 `tsbx.dll`，WebView2 初始化握手卡死、主窗口纯白（截图实证，连用户正式版被工具链启动也一样）。dev 改走 explorer ShellExecute 启动临时 `.cmd` 包装，脱离注入链，与用户双击行为一致；`main.rs` 新增 `--data-dir` / `--res-dir` 命令行覆盖供隔离库使用。
+- **上一集 / 下一集按钮**：前端 `updatePlayerChip` 此前丢弃 `get_player_status` 返回的 `file_id`，导致换集时 ID 为空或过时；现同步真实 fileId 并在冷启动时主动拉取，Rust 侧补真跑回归测试。
+
+### Tests
+
+- 全量 67/67、`bun run check`（compileall + TypeScript）、`cargo check --workspace` 全绿；CDP 实测进度自动刷新（正在播放 15→20→25→30、继续观看 18→26，无手动刷新）；explorer 真机截图确认 dev 与包内前端完整渲染不白屏。产物 `--selftest` `ok=True version=0.2.0 backend=rust`。
 
 ---
 
