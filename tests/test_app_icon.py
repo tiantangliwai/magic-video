@@ -50,6 +50,14 @@ class AppIconContractTests(unittest.TestCase):
         # React 版 Vite 构建产物用绝对路径 /icon-192.png
         self.assertIn('href="/icon-192.png"', read("web/index.html"))
 
+    def test_stage_prunes_stale_web_bundles(self):
+        # web/ 是 vite emptyOutDir 整体重建的产物；暂存目录必须同步删除已不存在的
+        # 旧 main-*.js，否则旧 bundle 残留进安装包（历史踩坑：两个 bundle 同包）。
+        dist = read("build_dist.py")
+        self.assertIn("def copy_tree(src: Path, dst: Path, prune: bool = False)", dist)
+        self.assertIn('copy_tree(ROOT / "web", STAGE / "web", prune=True)', dist)
+        self.assertIn("if prune and dst.is_dir()", dist)
+
 
 if __name__ == "__main__":
     unittest.main()

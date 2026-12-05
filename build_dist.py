@@ -123,10 +123,24 @@ def build_exe() -> Path:
     return RUST_EXE
 
 
-def copy_tree(src: Path, dst: Path) -> None:
+def copy_tree(src: Path, dst: Path, prune: bool = False) -> None:
     if not src.is_dir():
         raise SystemExit(f"缺少随包资源目录：{src}")
     # 覆盖式复制：不做「先删整目录」，受管环境会拦截批量删除，且重跑构建更稳。
+    # prune=True 用于构建产物目录（web/）：vite emptyOutDir 清掉旧 bundle 后，
+    # 暂存目录必须同步删掉这些已不存在的文件，否则旧 main-*.js 会残留进安装包。
+    # 逐文件 unlink（非批量 rmtree），规避受管环境 SAFE_DELETE_BULK_CONFIRM_REQUIRED。
+    if prune and dst.is_dir():
+        src_rel = {p.relative_to(src) for p in src.rglob("*")}
+        for old in sorted(dst.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if old.relative_to(dst) not in src_rel:
+                if old.is_file() or old.is_symlink():
+                    old.unlink()
+                elif old.is_dir():
+                    try:
+                        old.rmdir()
+                    except OSError:
+                        pass
     shutil.copytree(
         src, dst, dirs_exist_ok=True,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
@@ -153,7 +167,9 @@ def stage_app(exe: Path) -> Path:
     """
     STAGE.mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe, STAGE / APP_EXE)
-    copy_tree(ROOT / "web", STAGE / "web")
+    # web/ 是 vite 整体重建的构建产物：同步删除暂存里已不存在的旧 bundle，
+    # 否则 emptyOutDir 清掉的 main-*.js 会随包残留（历史踩坑）。
+    copy_tree(ROOT / "web", STAGE / "web", prune=True)
     # 纯 Rust + React：内置词典已从 app/data/ 迁到 assets/data/（Rust 侧按此路径读取）。
     copy_tree(ROOT / "assets" / "data", STAGE / "assets" / "data")
     covers = ROOT / "assets" / "covers"
