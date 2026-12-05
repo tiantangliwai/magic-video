@@ -7,18 +7,14 @@ publish.workspace = true
 
 [lib]
 name = "magic_io"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [features]
 default = []
-python = ["pyo3", "pythonize"]
-
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 roxmltree = "0.19"
 magic-core = { path = "../magic-core" }
-pyo3 = { workspace = true, optional = true }
-pythonize = { version = "0.23", optional = true }
 
 [target.'cfg(windows)'.dependencies]

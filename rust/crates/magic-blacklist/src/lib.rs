@@ -14,9 +14,6 @@ use magic_core::util::nfkc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[cfg(feature = "python")]
-pub mod python;
-
 /// 黑名单运行时快照（对应 Python `_state()` 的 keywords/norm/paths/enabled）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct State {

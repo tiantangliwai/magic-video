@@ -47,7 +47,8 @@ class AppIconContractTests(unittest.TestCase):
 
     def test_web_favicon_matches_brand(self):
         self.assertIn('rel="icon"', read("web/index.html"))
-        self.assertIn('href="icon-192.png"', read("web/index.html"))
+        # React 版 Vite 构建产物用绝对路径 /icon-192.png
+        self.assertIn('href="/icon-192.png"', read("web/index.html"))
 
 
 if __name__ == "__main__":

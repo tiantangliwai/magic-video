@@ -85,7 +85,7 @@ fn expand_user(path: &Path) -> PathBuf {
 
 /// 读取随包离线词典，产出与 metadata._entry 同构的条目。
 fn builtin_items(ctx: &ImportCtx) -> Vec<Value> {
-    let path = ctx.resource_dir.join("app").join("data").join("aliases_builtin.json");
+    let path = ctx.resource_dir.join("assets").join("data").join("aliases_builtin.json");
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(_) => return Vec::new(),

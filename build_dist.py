@@ -10,12 +10,12 @@
     dist/MagicVideo-<version>-win64-portable.zip   绿色版，数据写在解压目录 data/
     dist/MagicVideo-<version>-win64.msi           安装版，数据写在 D:\\magicvideo
 
-零 Python 运行时：产物只有 magic-video.exe + web/ + data/ + app/data/aliases_builtin.json
-+ assets/covers/ + docs 白名单，不再有 python*.dll / _internal/ / .pyd / PyInstaller 引导。
+零 Python 运行时：产物只有 magic-video.exe + web/ + data/ + assets/data/aliases_builtin.json
++ assets/covers/ + docs 白名单，不含任何 Python 源码 / python*.dll / _internal/ / .pyd。
 构建期不再需要 .venv、PyInstaller、Pillow 或 pywebview 等 Python 包。
 
-版本号唯一真源仍是 app/__init__.py 的 __version__，rust/Cargo.toml 的
-workspace.package.version 必须与之对齐，否则 MSI MajorUpgrade 会误判降级。
+版本号唯一真源 = rust/Cargo.toml 的 [workspace.package] version（MSI MajorUpgrade
+按 ProductVersion 判定，workspace 与各 crate 通过 version.workspace = true 对齐）。
 """
 from __future__ import annotations
 
@@ -62,11 +62,11 @@ def run(cmd: list[str], *, timeout: int | None = None, env: dict[str, str] | Non
 
 
 def read_version() -> str:
-    """纯文本读取版本，不 import app（避免触发代理模块与数据目录初始化）。"""
-    text = (ROOT / "app" / "__init__.py").read_text(encoding="utf-8")
-    match = re.search(r'^__version__\s*=\s*"([^"]+)"', text, re.M)
+    """版本真源 = rust/Cargo.toml 的 [workspace.package] version（纯文本读取，不 import）。"""
+    text = (ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8")
+    match = re.search(r'^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', text, re.M | re.S)
     if not match:
-        raise SystemExit("app/__init__.py 里找不到 __version__")
+        raise SystemExit("rust/Cargo.toml 的 [workspace.package] 里找不到 version")
     return match.group(1)
 
 

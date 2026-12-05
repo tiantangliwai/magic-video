@@ -19,15 +19,14 @@ members = [
 ]
 
 [workspace.package]
-# 与 app/__init__.py::__version__ 对齐：MSI MajorUpgrade 按 ProductVersion 判定，
-# Rust 产物若报 0.1.0 会把已装的 0.1.9 当成降级安装而拒绝。
+# 版本唯一真源：MSI MajorUpgrade 按 ProductVersion 判定，各 crate 通过
+# version.workspace = true 对齐；build_dist.py 也从这里读取。
 version = "0.1.13"
 edition = "2021"
 license = "MIT"
 publish = false
 
 [workspace.dependencies]
-pyo3 = { version = "0.23", features = ["abi3-py38"] }
 serde_json = "1"
 
 [profile.release]

@@ -15,9 +15,6 @@ use std::time::{Duration as StdDuration, Instant};
 use magic_blacklist::State as BlacklistState;
 use serde_json::{json, Map, Value};
 
-#[cfg(feature = "python")]
-pub mod python;
-
 /// Python `db.rows()` 返回 dict → serde Value::Object（供 filter_rows / 聚合用）。
 fn hashmap_to_value(m: HashMap<String, Value>) -> Value {
     let mut obj = Map::new();

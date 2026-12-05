@@ -1,9 +1,9 @@
 # Magic Video · 本地播放历史与断点续播工具
 
 > 一个只跑在你自己电脑上的追番/看剧记录工具。**外观是独立软件窗口，数据全部留在本机。**
-> 当前版本：**v0.1.13**（语义化版本，唯一真源为 `app/__init__.py` 的 `__version__`）
+> 当前版本：**v0.1.13**（语义化版本，唯一真源为 `rust/Cargo.toml` 的 `[workspace.package].version`）
 
-[![Python](https://img.shields.io/badge/Python-3.13-blue)]() [![Platform](https://img.shields.io/badge/Windows-10%2F11-blue)]() [![DB](https://img.shields.io/badge/SQLite-WAL-lightgrey)]()
+[![Rust](https://img.shields.io/badge/Rust-tao%2Fwry-orange)]() [![React](https://img.shields.io/badge/React-19-blue)]() [![Platform](https://img.shields.io/badge/Windows-10%2F11-blue)]() [![DB](https://img.shields.io/badge/SQLite-WAL-lightgrey)]()
 
 ---
 
@@ -57,7 +57,7 @@ cd /d "D:\project\magic video"
 
 开发命令统一走 **Bun**（`bun dev` / `bun run package` 等），生产产物**零 Python 运行时**：
 Rust 工具链（cargo）+ Bun 命令入口 + Node 22（仅前端类型检查与构建）+ 系统自带 Edge WebView2。
-Python 3.13 只用于构建脚本与源码 parity 对照，不进安装包。
+后端与前端**只有 Rust + React**；Python 3.13 仅用于构建脚本与静态契约测试（读源码文本，不连库、不进安装包）。
 
 前端为 **Vite + React + TypeScript**（源码在 `web-react/`，构建产物落在 `web/` 由 Rust 本地服务承载），
 `bun run web:check` 做类型检查、`bun run web:build` 出产物；PWA 远程访问页共用同一套 React 组件。
@@ -84,14 +84,14 @@ bun run package -- --skip-build --no-msi   # 复用已有 exe，只重出 ZIP
 - **升级安装**：直接双击新版 MSI 即可自动替换旧版；数据库在 `D:\magicvideo`（不在安装目录），播放记录完整保留。新版已关闭 WebView2 持久缓存，前端资源带内容哈希文件名，避免升级后仍显示旧界面。
 - **安装路径会被记住**：安装向导里的目标是默认的 `%LOCALAPPDATA%\Programs\Magic Video`，可以改成任意目录（例如 `D:\Apps\Magic Video`）；装好后实际路径写进 `HKCU\Software\Magic Video\InstallPath`，下次升级自动装回同一位置，不用每次重选。**旧版本（0.1.5 之前）没有记这个值**，所以第一次升级仍落到默认目录，之后开始生效。
 - **「应用和功能」里的安装位置**会显示真实目录（`ARPINSTALLLOCATION` 由安装包写入），不再是空白。
-- **数据目录默认值**：源码版与打包版统一为 `D:\magicvideo`（`app/config.py::DEFAULT_DATA_DIR`），守护进程与开机自启也走同一默认值；`./start` 会显式 export 同一路径以便守护继承。旧 `%APPDATA%\Magic Video` 目录保留未删除，可随时回滚。
+- **数据目录默认值**：源码版与打包版统一为 `D:\magicvideo`（Rust 侧默认值，见 `rust/crates/magic-app/src/config.rs`），守护进程与开机自启也走同一默认值；优先级 `MAGIC_VIDEO_DATA_DIR` > exe 同级 `portable.txt` > 默认。资源根由 Rust `find_resource_root()` 向上查找 `web/index.html`，无需手动设 `MAGIC_VIDEO_RES_DIR`。旧 `%APPDATA%\Magic Video` 目录保留未删除，可随时回滚。
 
 ### 启动
 
 | 操作 | 效果 |
 |---|---|
-| **`bun dev`** | **推荐调试入口**：debug 构建 Rust 主程序，复制真实库成 `data/dev/library.db` 安全副本，启动并自动打开 DevTools |
-| `bun dev --real` | 不复制副本，直连 `D:\magicvideo`（调试写入会进真实历史） |
+| **`bun dev`** | **推荐调试入口**：debug 构建 Rust 主程序，用 `data/dev` 隔离空库（Rust 自动 init_db，不复制真实库），启动并自动打开 DevTools |
+| `bun dev --real` | 直连 `D:\magicvideo`（调试写入会进真实历史） |
 | `bun dev --no-devtools` | 不自动打开 DevTools（仍可用右键检查） |
 | `bun start` | 直接启动 Rust 主程序，连**真实数据库**（`D:\magicvideo\library.db`） |
 | `bun start --local` | 改用项目内 `data/library.db` 调试库，不碰真实记录 |
@@ -140,7 +140,7 @@ bun run package -- --skip-build --no-msi   # 复用已有 exe，只重出 ZIP
 | 扫描目录 | 添加/停用/移除目录、立即扫描、词典状态、重新匹配，并在同页列出全部扫描结果 |
 | 设置 | PotPlayer 路径、软件内播放开关、轮询间隔、已看完阈值、代理、数据源策略、**视频黑名单（默认开启）**、Everything、Obsidian、开机自启 |
 
-右上角随时切换**深色 / 浅色**两套展示风格（设置存在 SQLite，不依赖浏览器本地存储）。CSS 变量负责网页界面；`app/theme_native.py` 另外用 DWM 沉浸式深色模式把 **pywebview 的原生窗口标题栏与边框**一起变深，并用 `color-scheme` 让滚动条、下拉框跟随主题，重启后不会再出现「最上面一条白」。
+右上角随时切换**深色 / 浅色**两套展示风格（设置存在 SQLite，不依赖浏览器本地存储）。CSS 变量负责网页界面；Rust 侧用 DWM 沉浸式深色模式 + tao 的 `preferred_theme`（建窗前读 DB theme 置位）把**原生窗口标题栏与边框**一起变深，并用 `color-scheme` 让滚动条、下拉框跟随主题，重启后不会再出现「最上面一条白」。
 
 ### 全量文件列表与点击播放（v0.1.4）
 
@@ -170,6 +170,8 @@ bun run package -- --skip-build --no-msi   # 复用已有 exe，只重出 ZIP
 ### 启动体验、剧集墙、快搜与软件内播放（0.1.5 迭代）
 
 这一批是按实际使用反馈补的，开发期间**不单独打包、不打 tag**，随 `v0.1.5` 一次性发布。
+
+> 以下历史条目中的 `app/*.py` / `js_api` / `pywebview` 是当时的 Python 实现描述；当前单一实现已是 Rust + React（单实例、原生窗口、守护自启逻辑都在 `rust/crates/magic-app`），行为保持一致。
 
 **启动与单实例**
 
@@ -341,7 +343,7 @@ Rust 后端又逐接口体检了两轮（release / 隔离测试库）：首页�
 结果当场写入 name_alias / subjects / watched_list / media_files 并立即显示
 ```
 
-- 数据来源 `app/data/aliases_builtin.json`，随版本库提交，**完全离线也能命中** `Attack on Titan → 进击的巨人`、`Frieren → 葬送的芙莉莲` 等。
+- 数据来源 `assets/data/aliases_builtin.json`，随版本库提交，**完全离线也能命中** `Attack on Titan → 进击的巨人`、`Frieren → 葬送的芙莉莲` 等。
 - 本机直连 `api.bgm.tv` 实测超时，因此离线词典是主力；在「设置」里填代理后在线源自动生效。
 - 带季数的标题优先显示该季中文名（如「更衣人偶坠入爱河 第二季」）；词典未收录该季时只给主标题中文名并标记「主标题匹配」，**不编造季名**，由你在预览里改一次即可永久记住。
 - 用户手工修正永远优先于内置词典和在线结果。
@@ -381,27 +383,26 @@ Rust 后端又逐接口体检了两轮（release / 隔离测试库）：首页�
 
 ## 5. 命令行
 
+所有命令统一走 Bun 入口（生产产物是零 Python 运行时的 Rust exe，下面这些是**构建/开发/测试**命令）：
+
 ```bat
-python cli.py init                      :: 初始化数据库并显示词典统计
-python cli.py import seen.txt           :: 导入清单（即时匹配中文名）
-python cli.py scan                      :: 扫描全部已启用目录
-python cli.py status                    :: 库统计 + 播放器实时状态 + 词典统计
-python cli.py player                    :: 读取 PotPlayer 当前播放状态
-python cli.py progress                  :: 列出所有断点进度
-python cli.py mark 12 watched           :: 标记已看
-python cli.py mark 12 unwatched         :: 标记未看（清续播点，保留历史）
-python cli.py mark 12 reset             :: 重置进度
-python cli.py match                     :: 重新匹配所有未识别标题
-python cli.py dict                      :: 词典统计
-python cli.py import-alias-file         :: 手动导入 data/alias_import.json
-python cli.py autostart on|off          :: 开机自启开关
-python cli.py daemon                    :: 前台启动托盘守护
-python cli.py test                      :: 运行全部单元测试（结果写入 data/test_last.json）
-python cli.py obsidian status           :: 查看 vault、笔记与最近测试状态
-python cli.py obsidian sync             :: 同步流程与结果到 Obsidian
-python cli.py obsidian path "D:\My Vault" :: 指定要写入的 vault
-python cli.py obsidian open             :: 打开笔记目录
+bun dev                       :: debug 构建 + data/dev 隔离空库 + DevTools
+bun dev --real                :: 直连真实库 D:\magicvideo（调试写入会进真实历史）
+bun start                     :: 启动 Rust 主程序（真实库）；--local 用项目内 data/
+bun daemon                    :: 启动托盘守护（同一 Rust 二进制 --daemon）
+bun run build                 :: 仅 cargo release 构建
+bun run web:build             :: 构建 React 前端到 web/（改 web-react/src 后必跑）
+bun run web:check             :: React/TypeScript 类型检查
+bun run check                 :: compileall + TypeScript 类型检查
+bun run test                  :: 增量单测（--list / --module tests.test_x）
+bun run test:db               :: 从正库只读快照同步标准测试库 data/_test（含封面）
+bun run test:app              :: 用 data/_test 启动主程序做 UI 检查（正库零写入）
+bun run selftest              :: 对构建产物跑 magic-video.exe --selftest
+bun run package               :: 构建 ZIP + MSI（--no-msi / --skip-build）
+bun run restore -- --dry-run  :: 预览从备份恢复被污染的业务表（不写库）
 ```
+
+> 早期 `python cli.py ...` 命令随 Python 后端一起移除；原 CLI 功能（导入 / 扫描 / 匹配 / 词典 / Obsidian 同步）现在都在界面里，或由上述 Bun 命令覆盖。
 
 ### Obsidian：自动记录流程与结果
 
@@ -410,7 +411,7 @@ v0.1.3 起，软件可以把**开发流程、自测结果、优化路线图、�
 
 - **只读你已有的笔记、只写这个独立文件夹**；检测到多个 vault 时不会擅自猜，需要在「设置 → Obsidian 知识沉淀」里明确指定。
 - 每篇笔记的「我的批注」区在同步时**原样保留**，可以直接在 Obsidian 里勾路线图、写想法、加标签。
-- `run_tests.py` 会写 `data/test_last.json`，自测报告与结果时间线从中生成；开启「测试后自动同步」后 `cli.py test` 会自动留痕（默认关闭）。
+- `run_tests.py` 会写 `data/test_last.json`，自测报告与结果时间线从中生成；开启「测试后自动同步」后跑测试会自动留痕（默认关闭）。
 - 笔记只有聚合统计与项目文档，**不含视频路径、文件名、观看明细**，也不依赖任何 Obsidian 插件或联网服务。
 
 完整契约见 [`docs/OBSIDIAN.md`](docs/OBSIDIAN.md)；本机已接入 `C:\Users\Administrator\Documents\Obsidian Vault`。
@@ -440,8 +441,8 @@ python run_tests.py
 
 > **测试节奏（用户 2026-11-15 约定并二次纠正）**：日常只跑增量 / 受影响用例，**不要全量跑**；**增量全绿 = 验收通过**，直接同步文档、记日志、本地提交。全量 `run_tests.py` 只允许在上面三种情形下跑，**禁止**以「改动面大 / 兜底 / 收尾确认 / 想刷新快照」为由加跑；日常回复里也不报全量数字。增量不写 `data/test_last.json`（不刷新是预期行为，不是补跑理由），全量快照仍由 `run_tests.py` 维护。影响面表在 `run_changed_tests.py` 的 `IMPACT` / `FRONTEND_MODULES`，完整口径见 `AGENTS.md` 顶部测试铁律与 3.0.1。
 
-- **709 个单元测试**，覆盖数据层与迁移、**PotPlayer 指令通道（WM_COMMAND 10014/20002 / 状态复查 / 三条通道按需退让 / 已在目标状态直接成功 / 白名单）**、**网页搜索（两站真实页面结构解析 / 占位图排除 / h2 短标题 / 来源标记 / 单站失败降级 / 黑名单过滤 / 缓存与绕过 / open_url 只放行 http·https）**、**媒体库结果缓存（命中不重算 / 写库失效 / 选项隔离 / 关黑名单失效）与黑名单归一化（FC2-PPV 命中 FC2PPV / 日文新字体 亜 命中 亚 / 短英文词词边界 / 目录名派生标题与季子节点也过滤）**、**播放记录同步按作品合并（12 集→1 条区间行 / 幂等 / 手改行优先 / 旧重复清理 / 分季独立 / 整部行覆盖）**、**视频黑名单（38 关键词解析 / 不区分大小写包含匹配 / 开关关闭恢复 / 媒体库·剧集墙·扫描·看过的列表·历史·继续观看·统计·快搜全位置过滤 / 只隐藏不删行）**、**剧集墙「是否看过」标记（五种状态 / 进度优先于看过的列表 / 宽松匹配不误标《斯巴达克斯》/ 导入后缓存失效 / 前端只按后端状态渲染）**、**剧集墙→媒体库跳转后的返回入口（只在带关键词跳转时出现、来源名取 VIEW_META、返回先清来源再切视图）**、**追剧一键置顶与按钮对齐契约**、**顶栏常驻播放控制条与封面双层缓存契约**、**官方搜索 URL 精确抓封面（占位图排除 / 原始 CDN 解析 / 切块不丢最后一条 / Seeduck h2 配对 / 拒绝无关模糊凑数）、人工设定封面（三种来源校验 / force 不覆盖 / 含空格标题保护）**、**Everything 快捷方式与 -svc 会话隔离提示（es.exe 空串回退 / HTTP Basic Auth / 打开主程序白名单）**、**看过的列表季数双击编辑（独立 API / 只改 season_no / 非法值拒绝）**、**历史按作品去重（同剧多集只留最新、旧会话零删除）**、**看过的列表目录匹配与只读跳转（路径白名单 / 只传 id / 失效目录回退 / 同步后大量同名条目只匹配一次 / 失败降级）**、**四种文件视图 / 卡片墙与表格双视图 / sticky 设置栏 / 作品改名前后端契约 / 分组修正（E01 集号、目录逐段去噪、无季直挂作品组）**、**继续观看软删除与历史按作品去重（记录零删除）**、**播放控制（按键注入 / 倍速档位 / 上下相邻集 / 键位白名单）**、**追剧清单解析/顺序/状态/本地匹配、关键词变体与站点多轮搜索、后台进程状态只读契约、剧集墙按钮与脏分组搜索词回退**、文件名解析、清单导入（含真实清单）、中文匹配、PotPlayer 桥接与子窗口 HWND 回查、守护会话（含关闭播放器断点兜底）与**后台记录默认自动启动 / 停止 / 前端契约**、js_api、全量文件浏览与剧集分组、单实例与启动链路、黑白主题（含顶栏即时重绘）、Everything 降级、封面解析/缓存/一次性任务与进度状态、Win32 内嵌播放与降级、Obsidian 同步安全边界、**看过的列表脏数据清洗 / 播放记录同步 / 默认数据目录 / 前端交互契约**、**全盘快搜独立入口 / 导航与视图一致性**、**人工清理（回收站安全、整剧看完判定、零 DELETE 保留记录、扫描恢复标记）**、**增量测试入口的影响面映射契约**、端到端串联、文档版本一致性。
-- 全部用例在**临时目录的独立 SQLite** 中运行，并屏蔽真实网络请求，**绝不读写你的真实播放记录**。
+- **64 个静态契约用例**（纯 Rust + React 清理后），覆盖：Bun 命令入口契约、文档/版本一致性（代码版本唯一真源 `rust/Cargo.toml` 与 README / AGENTS / CHANGELOG 同步）、API 调用面审计、前端源码静态契约（`frontend_source.py` 聚合 `web-react/src/**/*.ts(x)`，识别 `call<T>('api_name', ...)`）、播放器控制项、封面性能与缓存、Rust 海报/剧集树数据指纹缓存、原生标题栏主题、UI 打开性能、应用图标与 favicon、无 console 守护等。
+- 全部用例**只读源码文本**（Rust 源码 / React 源码 / 打包产物），**不连接数据库、不实例化 `Api`、不读写你的真实播放记录**。
 - 版本一致性由 `tests/test_docs.py` 守护：代码版本、README、AGENTS、CHANGELOG 任一漂移，测试立即失败。
 - 详细自测结果见 `docs/TESTING.md`。
 
@@ -455,8 +456,10 @@ python run_tests.py
 | AI Agent 协作约定 | `AGENTS.md` | ✅ |
 | 版本变更记录 | `CHANGELOG.md` | ✅ |
 | 功能规格、优化建议、自测报告 | `docs/*.md` | ✅ |
-| 应用代码 / 前端 / 单元测试 | `app/`、`web/`、`tests/`、`*.py` | ✅ |
-| 离线词典（随程序自带） | `app/data/aliases_builtin.json` | ✅ |
+| 应用代码（Rust 后端） | `rust/crates/**` | ✅ |
+| 前端源码（React）/ 构建产物 | `web-react/`、`web/` | ✅ |
+| 单元测试（静态契约） | `tests/`、`*.py`（仅构建/测试工具链） | ✅ |
+| 离线词典（随程序自带） | `assets/data/aliases_builtin.json` | ✅ |
 | 公共封面资产（随程序自带，可被 PR 更新） | `assets/covers/`（图片 + `index.json`） | ✅ |
 | 运行数据库 / 封面 / 日志 / 测试结果快照 / 同步历史 | `data/` | ❌ 已忽略 |
 | 项目工作日志与长期笔记 | `.workbuddy/memory/` | ❌ 已忽略 |

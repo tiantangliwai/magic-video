@@ -94,12 +94,10 @@ async function dev(argv) {
   const exe = await build(flags.has("--release") ? "release" : "debug");
   const useReal = flags.has("--real");
   const dataDir = useReal ? REAL_DATA : path.join(ROOT, "data", "dev");
-  if (!useReal && !flags.has("--no-copy")) {
-    await run(findPython(), ["dev.py"]);
-  }
+  // 纯 Rust + React：dev 用 data/dev 隔离空库（Rust 会自动 init_db），不复制真实库。
   const exeArgs = [...forward];
   if (!flags.has("--no-devtools")) exeArgs.push("--debug");
-  console.log(`[bun] dev 数据目录：${dataDir}${useReal ? "（真实库，调试写入会进历史）" : "（安全副本）"}`);
+  console.log(`[bun] dev 数据目录：${dataDir}${useReal ? "（真实库，调试写入会进历史）" : "（隔离空库）"}`);
   await run(exe, exeArgs, {
     env: envOf({ MAGIC_VIDEO_DATA_DIR: dataDir, MAGIC_VIDEO_RES_DIR: ROOT }),
   });
@@ -169,7 +167,7 @@ async function webBuild() {
 async function check() {
   const py = findPython();
   const rootPy = readdirSync(ROOT).filter((name) => name.endsWith(".py"));
-  await run(py, ["-m", "compileall", "-q", path.join(ROOT, "app"), path.join(ROOT, "tests"), ...rootPy]);
+  await run(py, ["-m", "compileall", "-q", path.join(ROOT, "tests"), ...rootPy]);
   await webCheck();
 }
 
@@ -191,7 +189,7 @@ async function selftest(argv) {
 function help() {
   console.log(`Magic Video 命令（Bun 入口，生产产物零 Python 运行时）：
 
-  bun dev                      debug 构建 + data/dev 安全副本 + DevTools
+  bun dev                      debug 构建 + data/dev 隔离空库 + DevTools
   bun dev --real               直接连 D:\\magicvideo（调试写入会进真实历史）
   bun dev --release            release 构建后仍按 debug 方式启动
   bun dev --no-devtools        不自动打开 DevTools
@@ -211,10 +209,9 @@ function help() {
   bun run restore -- --dry-run 预览从 11/19 备份恢复被污染的业务表（不写库）
   bun run restore              事务恢复 watched_list / media_files / 进度 / 会话 / 目录
 
-测试库铁律：所有需要真实数据形态的测试 / UI 检查 / API parity 一律读
-data/_test/library.db；bun run test:db 以 mode=ro 打开正库做快照，只写测试库，
-不碰正库一个字节。Python 单测仍用每位用例独立临时库 + db_guard 硬拦正库。
-dev 会自动复制真实库成 data/dev/library.db，只调试副本、不写真实记录。`);
+测试库铁律：所有需要真实数据形态的 UI 检查一律读 data/_test/library.db；
+bun run test:db 以 mode=ro 打开正库做快照，只写测试库，不碰正库一个字节。
+dev 默认用 data/dev 隔离空库（Rust 自动 init_db），--real 才会连真实库。`);
 }
 
 const [command, ...args] = process.argv.slice(2);

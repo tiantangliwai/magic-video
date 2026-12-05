@@ -24,9 +24,6 @@ static WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
 const BUSY_HINTS: &[&str] = &["locked", "busy", "readonly"];
 const RETRY_DELAYS_MS: &[u64] = &[50, 120, 300, 600];
 
-#[cfg(feature = "python")]
-mod python;
-
 pub fn now() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }

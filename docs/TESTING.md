@@ -1,7 +1,13 @@
 # 自测与单元测试报告 · v0.1.13
 
-> 最新门禁：2026-12-04（v0.1.13 打包门禁）；环境：Windows 10 专业版 / Python 3.13 / Node 22 / SQLite 3.53 / Edge WebView2 157。
+> 最新门禁：2026-12-05（纯 Rust + React 清理后）；环境：Windows 10 专业版 / Bun + cargo + Python 3.13 工具链 / Node 22 / SQLite 3.53 / Edge WebView2 157。
 > 本报告只记录**实际跑过的命令与真实输出**，未实测的能力不会写成「通过」。
+
+> 🧪 **当前门禁口径（2026-12-05 纯 Rust + React 清理后，最高优先级）**：`app/` 后端、`cli.py` / `dev.py` / `run.py` / `daemon.py`、`rust/parity/`、`web/app.js` 已删除；保留的测试是 **64 个静态契约用例**（读源码文本，不连库、不实例化 `Api`）。当前门禁命令：
+> - 日常增量：`python run_changed_tests.py`（增量全绿 = 验收通过，禁止日常跑全量）
+> - 推送 / 发版前：`bun run check`（compileall + TypeScript）+ `cargo check --manifest-path rust/Cargo.toml --workspace` + `python run_tests.py`（64/64）
+> - 前端：`bun run web:check` / `bun run web:build`；真机 UI 验收走 Chrome headless + CDP 注入 mock bridge（13 视图 + 按钮 + 截图 + 性能），启动自检 `magic-video.exe --selftest`
+> **下方带版本号的章节（v0.1.13 及更早）都是历史实测记录**，其中的 `app/*.py`、`cli.py`、`web/app.js`、`IsolatedDbTestCase`、`db_guard`、parity、709/1440 等用例数是当时的口径，保留以便追溯；当前一律以上述口径为准。
 
 ---
 

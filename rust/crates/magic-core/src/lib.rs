@@ -2,8 +2,6 @@
 //! 逐条复刻 app/scanner.py 与 app/importer.py 的纯函数。
 //! 本 crate 为纯逻辑：不联网、不查库、不写文件。
 
-#[cfg(feature = "python")]
-mod python;
 mod importer;
 mod records;
 mod scanner;

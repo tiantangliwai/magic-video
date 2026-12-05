@@ -7,5 +7,3 @@ pub mod allowlist;
 pub mod contract;
 pub mod sanitize;
 
-#[cfg(feature = "python")]
-pub mod python;

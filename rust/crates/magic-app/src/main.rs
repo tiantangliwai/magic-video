@@ -474,7 +474,7 @@ fn run_selftest() -> wry::Result<()> {
     let _ = magic_db::init_db(&layout.db_path().to_string_lossy(), &config::defaults());
     let checks = serde_json::json!({
         "web_index": layout.web_dir().join("index.html").is_file(),
-        "dictionary": layout.resource_dir.join("app").join("data").join("aliases_builtin.json").is_file(),
+        "dictionary": layout.resource_dir.join("assets").join("data").join("aliases_builtin.json").is_file(),
         "database": layout.db_path().is_file(),
         "webview2": magic_native::win32::is_windows(),
     });

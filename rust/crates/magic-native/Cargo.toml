@@ -7,18 +7,14 @@ publish.workspace = true
 
 [lib]
 name = "magic_native"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [features]
 default = []
-python = ["pyo3", "pythonize", "serde"]
-
 [dependencies]
 fancy-regex = "0.11"
-serde = { version = "1", features = ["derive"], optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-pyo3 = { workspace = true, optional = true }
-pythonize = { version = "0.23", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

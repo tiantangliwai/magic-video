@@ -1,14 +1,17 @@
-"""Magic Video 单元测试入口。
+"""Magic Video 静态契约测试入口（纯 Rust + React 架构）。
 
     python run_tests.py            # 跑全部测试
     python -m unittest discover -s tests -v
 
-所有用例都在临时目录里使用独立的 SQLite 文件，不会读写用户真实的 data/library.db。
-每次运行后把结果快照写到 data/test_last.json，供 Obsidian 自测报告笔记读取。
+保留的测试都是读源码文本的静态契约（Rust / React / 打包产物），不连接数据库、
+不实例化 Api，因此无需数据库隔离守卫。每次运行把结果快照写到
+data/test_last.json，供自测报告读取。
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 import time
 import unittest
@@ -17,12 +20,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from app import __version__, config  # noqa: E402
-from tests import db_guard  # noqa: E402
 
-# 在任何用例之前装好数据库隔离守卫（幂等）：即使有人用 discover -s tests
-# 绕过包导入，也不会让忘了继承 IsolatedDbTestCase 的用例碰到真实库。
-db_guard.install()
+def _read_version() -> str:
+    """版本真源 = rust/Cargo.toml 的 [workspace.package] version。"""
+    text = (ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', text, re.M | re.S)
+    assert m, "rust/Cargo.toml 找不到 workspace version"
+    return m.group(1)
+
+
+__version__ = _read_version()
 
 
 def _count_modules(suite) -> dict:
@@ -62,18 +69,17 @@ def _write_result(result, duration: float, modules: dict, data_dir: Path) -> Non
 
 
 def main() -> int:
-    # 在用例改写 config.DATA_DIR 之前先固定真实数据目录
-    real_data_dir = Path(config.DATA_DIR).resolve()
+    data_dir = Path(os.environ.get("MAGIC_VIDEO_DATA_DIR", r"D:\magicvideo")).resolve()
     suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
     # TestSuite.run() 之后会清空内部用例列表，模块统计必须在运行前取
     modules = _count_modules(suite)
     started = time.perf_counter()
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     elapsed = time.perf_counter() - started
-    _write_result(result, elapsed, modules, real_data_dir)
+    _write_result(result, elapsed, modules, data_dir)
     print(f"\n共 {result.testsRun} 个用例 | 失败 {len(result.failures)} | 错误 {len(result.errors)} "
           f"| 跳过 {len(result.skipped)}")
-    print(f"结果快照：{real_data_dir / 'test_last.json'}")
+    print(f"结果快照：{data_dir / 'test_last.json'}")
     return 0 if result.wasSuccessful() else 1
 
 

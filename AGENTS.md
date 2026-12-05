@@ -1,8 +1,10 @@
 # AGENTS.md · 给 AI Agent 的项目协作约定
 
 > 本文件是 **AI Agent 在本仓库工作时的第一优先级约定**。与直觉冲突时，以本文件为准。
-> 当前版本：**v0.1.13**（唯一真源 `app/__init__.py` → `__version__`，本文件与 README / CHANGELOG 必须同步）
-> 适用环境：Windows 10/11、Python 3.13、项目根目录 `D:\project\magic video`
+> 当前版本：**v0.1.13**（唯一真源 `rust/Cargo.toml` → `[workspace.package].version`，本文件与 README / CHANGELOG 必须同步）
+> 适用环境：Windows 10/11、Bun + Rust（cargo）+ Python 标准库工具链，项目根目录 `D:\project\magic video`
+
+> 🏗 **架构现状（2026-12-05 纯 Rust + React 清理后，最高优先级）**：生产链路与源码开发**都只剩 Rust 后端 + React 前端**。`app/` 全部 Python 后端模块、`run.py` / `daemon.py` / `cli.py` / `dev.py`、`rust/parity/`、PyO3 绑定**已删除**；前端已从原生 `web/app.js` 全量重写为 `web-react/`（Vite + React + TypeScript，构建产物落 `web/`）。仓库里的 Python 只剩**构建/测试工具链**（`build_dist.py` / `export_covers.py` / `run_tests.py` / `run_changed_tests.py` / `scripts/*.py` / `tests/*.py`），全部是读源码文本的静态契约检查，**不连接数据库、不进安装包**。下文所有带日期的决策表格与 `app/xxx.py`、`web/app.js`、`pywebview` 路径引用都是**历史背景记录**（保留以便追溯当时为什么定这条规则）；**当前实现一律以 Rust（`rust/crates/magic-app`）与 React（`web-react/src`）为准**，遇到冲突按本节口径处理。
 
 > 🚨 **测试铁律（用户 2026-11-15 二次纠正「怎么又开始全量跑单元测试了」，违反即算做错）**
 > **日常迭代只跑增量单元测试 `python run_changed_tests.py`，禁止跑全量 `python run_tests.py`。**
@@ -19,7 +21,7 @@
 
 ## 0. 一句话身份
 
-Magic Video 是**纯本地**的播放历史与断点续播工具：pywebview 原生窗口（Edge WebView2）做界面，SQLite 存数据，`ctypes` 直读 PotPlayer 播放状态，托盘守护进程常驻记录。
+Magic Video 是**纯本地**的播放历史与断点续播工具：Rust tao/wry 原生窗口（Edge WebView2）承载 React 前端界面，SQLite 存数据，Rust 直读 PotPlayer 播放状态，Rust 托盘守护进程常驻记录。
 
 不是网站、不是服务器、不需要账号、不上传观看数据。
 
@@ -135,32 +137,31 @@ Magic Video 是**纯本地**的播放历史与断点续播工具：pywebview 原
 
 ## 2. 架构约束
 
-> **生产链路（2026-12-01 起，任务 58）**：发布产物已切到 Rust 主程序 `rust/crates/magic-app` → `magic-video.exe`（tao + wry + WebView2，`web/` 原样复用，`window.pywebview.api.*` 经 IPC shim 映射到 Rust `Api::dispatch`）。下面的 Python 链路只用于源码开发 / parity 对照，**不进安装包**；`build_dist.py` 不再打 PyInstaller，产物零 `python*.dll` / `_internal/` / `.pyd`。迁移细节见 `docs/RUST_MIGRATION_PLAN.md` §16。
-> **零 Python 运行时铁律**：`rust/Cargo.toml` 的 workspace 版本必须与 `app/__init__.py::__version__` 对齐，否则 MSI `MajorUpgrade` 会误判降级；WiX 快捷方式指向 `magic-video.exe`，不是 `Magic Video.exe`。
+> **当前链路（2026-12-05 起，纯 Rust + React）**：唯一实现是 Rust 主程序 `rust/crates/magic-app` → `magic-video.exe`（tao + wry + WebView2）承载 React 前端（`web-react/` 源码，`vite build` 产物落 `web/`）；`window.pywebview.api.*` 经 IPC shim 映射到 Rust `Api::dispatch`。源码开发与发布产物走**同一条**链路；`build_dist.py` 不打 PyInstaller，产物零 `python*.dll` / `_internal/` / `.pyd`、零 Python 后端。迁移细节见 `docs/RUST_MIGRATION_PLAN.md` §16。
+> **版本真源铁律**：`rust/Cargo.toml` 的 `[workspace.package].version` 是唯一真源（`build_dist.py` 纯文本读取，不 import）；各 crate 用 `version.workspace = true` 对齐，否则 MSI `MajorUpgrade` 会误判降级；WiX 快捷方式指向 `magic-video.exe`，不是 `Magic Video.exe`。
 
 ```
-run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.js
-                              │ js_api 进程内桥接
-                              v
-                          app/api.py (Api)
-                              │
-   daemon.py ──> Watcher ──> app/db.py (SQLite WAL)  <── Api / cli.py
-                   │                    ▲
-                   v                    │
-            app/potplayer.py     app/metadata.py / scanner.py / importer.py
-            (WM_USER 消息)       app/data/aliases_builtin.json
-                 │
-                 └── app/embedded_player.py (SetParent 内嵌；HWND 写 settings 供守护跨进程回查)
-   app/covers.py (一次性后台封面任务) / app/everything.py (es.exe → HTTP → 媒体库降级)
+magic-video.exe (Rust, tao + wry/WebView2)
+        │  本地 HTTP 回环服务提供 web/ 静态资源（React 构建产物）
+        ├─> web/index.html + React bundle  ← web-react/src/**/*.tsx
+        │        │ call<T>('api_name', ...) 经 IPC shim
+        v        v
+   Api::dispatch (Rust, rust/crates/magic-app)
+        │
+   ├─ magic-db (SQLite WAL)  ← 主窗口与守护独立进程只通过库通信
+   ├─ magic-media / magic-text (扫描、解析、中文匹配)
+   ├─ magic-native (PotPlayer WM_USER 消息、内嵌播放 SetParent、HWND 写 settings)
+   └─ assets/data/aliases_builtin.json (内置离线词典)
+   托盘守护 = magic-video.exe --daemon（同一二进制，Rust）
 ```
 
 - **单写者原则**：SQLite 用 WAL + `busy_timeout`；写操作走 `db.session()` 短事务，禁止长事务包裹网络请求。`init_db()` 必须保持进程内幂等。
 - **双进程模型**：主窗口只读为主，托盘守护负责轮询写入；两者不共享内存状态，只通过数据库通信。
 - **不修改用户文件**：扫描、解析、刮削一律只读视频文件，绝不重命名、移动、删除或写入同目录 `.nfo`。
 - **数据本地优先**：`data/` 不入库；元数据结果落库，不写回视频目录。
-- **资源/数据分离**：源码版与打包版数据目录**统一默认 `D:\magicvideo`**（用户指定，`config.DEFAULT_DATA_DIR`）；打包版资源取 `sys._MEIPASS`（只读），绿色版由 exe 同级 `portable.txt` 改为同级 `data/`，`MAGIC_VIDEO_DATA_DIR` 优先级最高。守护/开机自启不继承环境变量，所以必须改默认值而非只靠 `start` 脚本 export。**禁止把数据库写进临时解压目录**。`config.resolve_layout()` 是路径唯一真源，`app/runtime.py` 负责两种形态的启动命令。
-- **前端无框架**：原生 HTML/CSS/JS，通过 `window.pywebview.api.*` 调后端；新增后端方法需同步加前端 `call(...)`。
-- **pywebview Window 必须私有**：`Api._window` 下划线开头，绝不改成公开属性，也不要在非 UI 线程访问 `window.native`（会遍历 .NET 控件树并抛 `E_NOINTERFACE`，同时拖慢启动）。要拿主窗口 HWND 用 `app/embedded_player.py::find_main_window()` 的 PID + 标题枚举。
+- **资源/数据分离**：源码版与打包版数据目录**统一默认 `D:\magicvideo`**（用户指定）；数据目录优先级 `MAGIC_VIDEO_DATA_DIR` > exe 同级 `portable.txt` > 默认；**禁止把数据库写进临时解压目录**。资源目录由 Rust `find_resource_root()` 从 exe 目录向上查找含 `web/index.html` 的祖先（解决源码版 `target/release/magic-video.exe` 手动双击 404 白屏），`MAGIC_VIDEO_RES_DIR` 可显式覆盖。路径唯一真源在 Rust（`rust/crates/magic-app/src/main.rs` / `config.rs`）。
+- **前端 = React**：`web-react/`（Vite + React + TypeScript）是源码，`bun run web:build` 产物落 `web/`；统一走 `call<T>('api_name', ...)`，经 IPC shim 映射到 Rust `Api::dispatch`。新增后端方法需在 `web-react/src` 加对应 `call`，并补静态契约测试。
+- **原生窗口资源由 Rust 管理**：tao 窗口 + wry WebView2；主题走首屏 URL `?theme=` + head 同步脚本（禁异步 IPC），原生标题栏由 Rust 接管 preferred_theme + DWM 写入（建窗前读 DB theme 置位，否则标题栏反复变白）。
 - **内嵌播放的跨进程契约**：PotPlayer 变成子窗口后 `FindWindowW` 找不到它，必须把 HWND 写进 `settings.embed_hwnd`，`potplayer.find_window()` 从那里回查；主窗口关闭前必须 `detach()` 还原，否则会留下孤儿子窗口。
 - **降级优先于报错**：封面、Everything、在线刮削、内嵌播放任何一步失败都要继续可用，不能让按钮点了没反应。
 - **可测试性**：模块导入不得因平台差异崩溃（`winreg`、`ctypes.windll` 已做安全降级）；纯逻辑与副作用分离，便于 mock。
@@ -230,11 +231,11 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 - 提交信息与回复里要如实区分「本地已提交」和「已推送到远端」，不能把未推送说成已推送。
 - 有未推送的本地提交时，只在回复里列出 commit 号提醒用户，**不要擅自代推**。
 
-**版本号只在发版时变**：两次发版之间的多个需求共用同一个 `__version__`（当前 `0.1.8`），`tests/test_docs.py` 的版本一致性守护不会因日常提交而失败。不要为「记录进度」提前改版本或提前打 tag；已有 `v0.1.0`~`v0.1.8` 保持不动，不回溯、不删除。
+**版本号只在发版时变**：两次发版之间的多个需求共用同一个 workspace version（当前 `0.1.13`），`tests/test_docs.py` 的版本一致性守护不会因日常提交而失败。不要为「记录进度」提前改版本或提前打 tag；已有 `v0.1.0`~`v0.1.13` 保持不动，不回溯、不删除。
 
 ### 3.1 规则
 
-- 语义化版本 `MAJOR.MINOR.PATCH`；**唯一真源**是 `app/__init__.py` 的 `__version__`，禁止在其他代码里硬编码版本号（User-Agent 等一律引用该常量）。
+- 语义化版本 `MAJOR.MINOR.PATCH`；**唯一真源**是 `rust/Cargo.toml` 的 `[workspace.package].version`，禁止在其他代码里硬编码版本号（User-Agent 等一律引用该值）。
 - **版本阶段（用户 2026-11-15 确认）**：项目在完善前统一停留在 `0.1.0+`（0.1.x）阶段，**后续功能体系完善了再开 `0.2.0+`**；在此之前即使新增功能也只递增 PATCH。原 `0.2.0` / `0.3.0` / `0.4.0` 已回溯重编号为 `0.1.1` / `0.1.2` / `0.1.3`，git tag 同步重建，提交历史不变。
 - `PATCH`：0.1.x 阶段的日常迭代（bug / 测试 / 文档 / 小功能补齐）。
 - `MINOR`：**暂不启用**，待核心功能完善后整体跃迁到 `0.2.0`。
@@ -245,10 +246,10 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 
 | 文件 | 要改什么 |
 |---|---|
-| `app/__init__.py` | 提升 `__version__` |
+| `rust/Cargo.toml` | 提升 `[workspace.package].version`（只改 `magic-*` 段对应的 `Cargo.lock`，禁全局替换） |
 | `CHANGELOG.md` | 新增 `## [X.Y.Z] - YYYY-MM-DD` 段落，列 Added / Changed / Fixed / Tests / Docs |
 | `README.md` | 顶部当前版本 + 「版本输出一览」新增一行 |
-| `web/index.html` | 把 `app.js?v=X.Y.Z` 同步到新版本，避免升级后 WebView2 仍加载缓存里的旧前端（由 `tests/test_docs.py` 守护） |
+| `web/index.html` | React 构建产物带 Vite 内容 hash 文件名，本地 HTTP 服务发 `no-store`；无需手改版本号，由 `tests/test_docs.py` 守护 hash + `no-store` 契约 |
 | `AGENTS.md` | 顶部当前版本声明 |
 | `docs/TESTING.md` | 追加该版本的自测结论与测试数量 |
 | `docs/OBSIDIAN.md` | Obsidian 契约有变化时同步更新；`docs/OPTIMIZATION.md` 是路线图笔记的单一真源 |
@@ -280,12 +281,12 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 | 调研与优化建议 | `docs/OPTIMIZATION.md` | 对比表 + P0–P3 建议 + 来源 | ✅ |
 | 自测与测试报告 | `docs/TESTING.md` | 命令 + 实测结果 + 覆盖矩阵 | ✅ |
 | Obsidian 集成契约 | `docs/OBSIDIAN.md` | 笔记结构 + 安全边界 + 同步入口 | ✅ |
-| 单元测试 | `tests/test_*.py` | `unittest`，继承 `tests.base.IsolatedDbTestCase` | ✅ |
-| 测试入口 | `run_tests.py` | 零第三方依赖；写 `<默认数据目录>/test_last.json`（现为 `D:\magicvideo\test_last.json`） | ✅ |
-| 内置离线词典 | `app/data/aliases_builtin.json` | `{"items":[{"cn","orig","aliases","bgm","season"}]}` | ✅ |
+| 静态契约测试 | `tests/test_*.py` | `unittest`，只读源码文本（Rust / React / 打包产物），**不连数据库、不实例化 Api** | ✅ |
+| 测试入口 | `run_tests.py` / `run_changed_tests.py` | 零第三方依赖；写 `<默认数据目录>/test_last.json`（现为 `D:\magicvideo\test_last.json`）；日常只跑增量 | ✅ |
+| 内置离线词典 | `assets/data/aliases_builtin.json` | `{"items":[{"cn","orig","aliases","bgm","season"}]}` | ✅ |
 | 构建脚本 | `build_dist.py` | 构建期只用系统 Python 标准库：`cargo build --release -p magic-app` → staging → 绿色 ZIP + WiX MSI；产物零 Python 运行时 | ✅ |
 | MSI 安装包定义 | `installer/product.wxs` | WiX v3，版本由 candle `-dProductVersion` 注入 | ✅ |
-| 打包版路径与启动适配 | `app/config.py::resolve_layout` / `app/runtime.py` | 资源/数据分离、两种形态启动命令 | ✅ |
+| 打包版路径与启动适配 | `rust/crates/magic-app/src/main.rs::find_resource_root` / `config.rs` | 资源根向上查找 `web/index.html`、`MAGIC_VIDEO_RES_DIR` 可覆盖、数据目录统一默认 | ✅ |
 | 可执行产物 | `dist/` | `MagicVideo-<版本>-win64-portable.zip` / `.msi` | ❌ `.gitignore: dist/` |
 | 构建中间物与工具 | `build/` | Rust staging（`rust-stage/`）、WiX 3.14 工具、wixobj、自检解包 | ❌ `.gitignore: build/` |
 | 运行数据库 / 封面 / 日志 | `data/` | `library.db`（WAL） | ❌ `.gitignore: /data/` |
@@ -312,18 +313,17 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 
 **与 Obsidian 笔记的区别（不要混淆）**：`docs/OBSIDIAN.md` 契约下的 vault 笔记是**交付给用户的产品文档**（带 `managed-by` 标记、只写 `Magic Video/` 命名空间）；本节的 `.workbuddy/memory/` 是 **Agent 自己的工作记忆**，仓库外、不入库。两者互不覆盖、互不同步、职责不重叠。
 
-**禁止**：在仓库根目录散落临时 `.txt` / `.json` 报告；把 `data/` 整目录加入版本库；把 `.gitignore` 写成裸 `data/`（会连带忽略 `app/data/aliases_builtin.json`）；删除 `.workbuddy/` 目录；在文档里编造未实测的数据或功能；
+**禁止**：在仓库根目录散落临时 `.txt` / `.json` 报告；把 `data/` 整目录加入版本库；把 `.gitignore` 写成裸 `data/`（会连带忽略 `assets/data/aliases_builtin.json`）；删除 `.workbuddy/` 目录；在文档里编造未实测的数据或功能；
 在 Obsidian 命名空间之外写任何文件；覆盖没有 `managed-by` 标记的用户笔记；把观看明细 / 视频路径写进笔记；为 Obsidian 引入定时任务或云同步；把 `dist/` / `build/` / `.venv/` 提交进版本库。
 
 ---
 
 ## 5. 测试门禁
 
-- 新增/修改任何 `app/` 逻辑 → 必须在 `tests/` 里补对应用例；**日常只跑受影响模块**（`python run_changed_tests.py`），增量全绿即验收通过。**禁止在日常迭代里跑 `python run_tests.py` 全量**，全量只在 3.0.1 白名单 ①②③ 下允许（推送 / 发版 / 改 `tests/base.py` 或 schema），见 3.0.1 / 3.0.2 与文件顶部测试铁律。
-- 涉及数据库 → 继承 `IsolatedDbTestCase`；**严禁**在测试中连接真实 `data/library.db`。
-- 涉及网络 → 基类的 `search_online` mock 已禁用真实请求；要测在线分支就本地 patch 假数据。
-- 涉及 PotPlayer → mock `read_status` / `resolve_media` / `subprocess.Popen`，不真的启动播放器。
-- **推送 / 打 tag 前**：`python -m compileall -q app tests *.py` + `node --check web/app.js` + `python run_tests.py` 三项全过；日常改动只跑增量（见 3.0.1）。
+- 新增/修改 `rust/**` 或 `web-react/src/**` → 必须在 `tests/` 里补/更新对应静态契约用例；**日常只跑受影响模块**（`python run_changed_tests.py`），增量全绿即验收通过。**禁止在日常迭代里跑 `python run_tests.py` 全量**，全量只在 3.0.1 白名单 ①②③ 下允许（推送 / 发版 / 改 `tests/base.py` 或 schema，后两者现已不存在，实际只剩推送 / 发版），见 3.0.1 / 3.0.2 与文件顶部测试铁律。
+- **测试绝不碰真实库**：当前保留的测试都是读源码文本的静态契约，不连接数据库、不实例化 `Api`；严禁为「真机验证」在单测里直连 `D:\magicvideo\library.db`（UI 真机验证走 `bun run test:app` + `data/_test`）。
+- 前端契约注释/命名须可被静态扫描命中：`tests/frontend_source.py` 聚合 `web-react/src/**/*.ts(x)`，`test_api_surface_audit.py` 识别 `call<T>('api_name', ...)`，改名时同步测试正则。
+- **推送 / 打 tag 前**：`bun run check`（compileall + TypeScript 类型检查）+ `cargo check --manifest-path rust/Cargo.toml --workspace` + `python run_tests.py` 三项全过；日常改动只跑增量（见 3.0.1）。
 - 文件列表 / 搜索相关改动：`tests/test_media_browser.py` 必须覆盖分页总数、搜索字段、组合筛选、排序白名单、注入/越界安全与点击播放链路；列表不得有硬条数上限。
 - 树状视图改动：`tests/test_media_tree.py` 必须覆盖作品/季/集分组、脏文件名归并、目录树、筛选不截断、已看/在看计数与续播集、叶子点击播放链路；`get_media_tree` 与平铺列表共用 `_media_filters()`，不得另写一套搜索 SQL。**无季标记的文件直接挂作品组，禁止再生成「未标注季」节点**；分组改名只写 `settings.work_labels_json` 展示映射，绝不 `UPDATE media_files`，树 / 剧集墙 / 整剧树三处必须同源。
 - 展示视图改动：`tests/test_watched_cleanup.py` 必须覆盖卡片墙 / 表格切换、看过的列表默认平铺与单作品名、四种文件视图（cards/series/folder/flat）与扫描页默认 folder、设置页 sticky 工具条、作品改名两端接线；看过的列表取封面只能调 `cover_data_uris` 读缓存，**不得触发后台抓取任务**。
@@ -373,8 +373,8 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 - 剧集墙改动：「查看分集」必须带 `search_keyword`；脏分组名（如 `1.36G`）要退回组内 `title_cn` 或文件名括号里的中文片名；卡片不得再出现「播放下一集」或封面抓取控件。
 - 内嵌播放改动：`tests/test_embedded_player.py` 必须覆盖坐标 DPR 换算、`SetParent`/`SetWindowPos` 失败、找不到主窗口 / 播放器窗口、降级为外部播放、`detach` 还原；`tests/test_potplayer.py` 必须覆盖从 `embed_hwnd` 回查子窗口 HWND 与陈旧句柄拒绝。所有 Win32 调用一律 mock，绝不启动真实播放器。
 - 人工删除改动：`tests/test_manual_cleanup.py` 必须覆盖回收站路径安全、零 `DELETE FROM media_files`、历史单条删除、整剧看完判定、清单预览与伪造 id 拒绝、失败不落标记、扫描恢复标记、前端静态契约；所有 `SHFileOperationW` 调用一律 mock（`file_ops._shell_trash` 在 `setUp` 全局钉死），**绝不真删文件**；本地文件只走回收站 + `UPDATE deleted_at`，观看记录只能由用户逐条人工删除。
-- **仅用户要求发版或改打包链时**：`python build_dist.py` 跑通（Rust 链路：`cargo build --release -p magic-app` → `build/rust-stage`），并确认 `magic-video.exe --selftest` 报 `backend=rust` 且版本与 `app/__init__.py` 一致、ZIP 与 MSI 关键文件齐全（验收清单见 `docs/TESTING.md` 第 9 节）。
-- 窗口冒烟：`webview.create_window(..., hidden=True)` + 线程内 `evaluate_js` 检查 8 页渲染，完成后 `destroy()`。
+- **仅用户要求发版或改打包链时**：`python build_dist.py` 跑通（`cargo build --release -p magic-app` → `build/rust-stage` → 绿色 ZIP + WiX MSI），并确认 `magic-video.exe --selftest` 报 `backend=rust` 且版本与 `rust/Cargo.toml` 一致、ZIP 与 MSI 关键文件齐全（验收清单见 `docs/TESTING.md` 第 9 节）。
+- 窗口冒烟：`magic-video.exe --selftest` 自检资源/词典/后端；真实渲染走 Chrome headless + CDP 注入 mock bridge 逐页验收（13 视图 + 按钮交互 + 截图 + 性能）。
 
 ---
 
@@ -391,17 +391,17 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 
 ### 6.1 本地调试入口（不发版，随时看改动）
 
-- **日常 `bun dev`（推荐）**：Bun 统一入口 → `cargo build -p magic-app`（debug）→ `python dev.py` 复制真实库成 `data/dev/library.db` **安全副本** → 以 `MAGIC_VIDEO_RES_DIR=<项目根>` 启动 `rust/target/debug/magic-video.exe --debug`，自动打开 DevTools。改完代码关窗重跑即可，**不需要打包、不需要 tag、不需要重装 MSI**。
+- **日常 `bun dev`（推荐）**：Bun 统一入口 → `cargo build -p magic-app`（debug）→ 以 `MAGIC_VIDEO_DATA_DIR=<项目根>/data/dev`、`MAGIC_VIDEO_RES_DIR=<项目根>` 启动 `rust/target/debug/magic-video.exe --debug`，自动打开 DevTools。**`data/dev` 是隔离空库（Rust 自动 `init_db`），不再复制真实库**；改完代码关窗重跑即可，**不需要打包、不需要 tag、不需要重装 MSI**。
 - `bun start` 直接启动 Rust 主程序连真实库；`bun start --local` 用项目内 `data/` 调试库；`bun daemon` 启动托盘守护。
-- 旧入口 `./start` / `start.bat` / `start_daemon.bat` / `dev.bat` 保留兼容，但新命令一律以 Bun 为准。
+- `bun run web:build` 构建 React 前端到 `web/`（改了 `web-react/src/**` 后必须跑，否则窗口里还是旧 bundle）；`bun run web:check` 只做 TypeScript 类型检查。
 
 | 改了什么 | 怎么看 |
 |---|---|
-| `web/app.js` / `style.css` / `index.html` | 窗口内按 `Ctrl+R` 刷新（debug 已开 DevTools 快捷键）；没生效就关窗重跑 `bun dev` |
+| `web-react/src/**/*.tsx` / `*.ts` | 先 `bun run web:build`，再窗口内按 `Ctrl+R` 刷新；没生效就关窗重跑 `bun dev` |
 | `rust/crates/**/*.rs` | 关掉窗口，重跑 `bun dev`（bun 会重新 cargo build） |
 | 看报错、调样式 | `--debug` 自动打开 DevTools（`F12` / 右键检查）；`bun dev --no-devtools` 可关闭自动弹出 |
 
-- 参数：`bun dev --real` 直连真实库（调试写入会进真实历史）；`bun dev --release` 用 release 构建但仍按 debug 方式启动；`bun dev --no-copy` 跳过副本同步。
+- 参数：`bun dev --real` 直连真实库（调试写入会进真实历史）；`bun dev --release` 用 release 构建但仍按 debug 方式启动；`bun dev --no-devtools` 关闭自动弹 DevTools。
 - **Bun 只是命令入口**，底层构建脚本仍可用系统 Python 直接跑；生产产物零 Python 运行时，不随包分发 Bun/Python。
 - **别用已安装的 exe 验证源码改动**：安装包内的前端在随包 `web/`，与工作区源码无关，只有显式发版重新构建才会更新。
 - 源码 debug/release 启动必须设置 `MAGIC_VIDEO_RES_DIR=<项目根>`，否则 exe 在 `rust/target` 下找不到 `web/` 与 `assets/`；Bun 入口与 `./start` 都已设置。
@@ -455,16 +455,17 @@ run.py ──> app/main.py ──> webview 窗口 ──> web/index.html + app.j
 
 ## 9. 常见任务速查
 
+> 下表是当前（Rust + React）入口；更早的 `app/*.py` / `web/app.js` 路径见上文架构声明，仅作历史追溯。
+
 | 想做什么 | 从哪下手 |
 |---|---|
-| 加一个界面按钮 | `web/app.js` 的 `data-action` + `handleAction`，后端在 `app/api.py` 加同名方法 |
-| 改文件名解析规则 | `app/scanner.py::parse_filename` + `tests/test_scanner.py::FilenameTests` |
-| 改媒体库树分组 / 季集推断 | `app/library_tree.py` + `app/api.py::get_media_tree` + `web/app.js` 树渲染 + `tests/test_media_tree.py` |
-| 扩充中文词典 | `app/data/aliases_builtin.json`（真实条目，禁止编造）+ `tests/test_metadata.py` |
-| 改观看完成判定 | `app/watcher.py::_tick` + `tests/test_watcher.py` |
-| 加数据库字段 | `app/db.py::SCHEMA` + `_migrate()` 补列，并写迁移不丢数据的用例 |
-| 加 CLI 命令 | `cli.py` 的 `choices` 与分支 + README 第 5 节 |
-| 改 Obsidian 笔记内容 | `app/obsidian.py` 的 `render_*` + `tests/test_obsidian.py`；改路线图请改 `docs/OPTIMIZATION.md` |
+| 加一个界面按钮 | `web-react/src/views/*.tsx` 对应视图 + `web-react/src/state/store.tsx` 的 `call<T>('api_name', ...)`，后端在 `rust/crates/magic-app/src/*_api.rs` 的 `Api::dispatch` 注册同名方法，补静态契约用例 |
+| 改文件名解析规则 | `rust/crates/magic-media`（scanner / 解析）+ 对应契约测试 |
+| 改媒体库树分组 / 季集推断 | `rust/crates/magic-app` 的 media_tree API + `web-react/src/views` 树渲染 + 契约测试 |
+| 扩充中文词典 | `assets/data/aliases_builtin.json`（真实条目，禁止编造）+ `rust/crates/magic-text` 匹配 + 契约测试 |
+| 改观看完成判定 | `rust/crates/magic-app` 播放进度 / 会话写入 + 契约测试 |
+| 加数据库字段 | `rust/crates/magic-db` schema + `_migrate()` 只 `ALTER ADD COLUMN` 补列，写迁移不丢数据用例 |
+| 改 Obsidian 笔记内容 | `rust/crates/magic-app/src` 的 Obsidian 渲染 + 契约测试；改路线图请改 `docs/OPTIMIZATION.md` |
 | 发新版 | 走第 3.2 节清单，跑 `tests/test_docs.py` 验证一致性 |
-| 加/改网页搜索或播放指令 | `app/websearch.py`（解析 → 合并 → 来源标记 → `open_url` 白名单）或 `app/potplayer.py::control()`（`WM_COMMAND` → `POT_SET_PLAY_STATUS` → 按键，逐条退让），配 `tests/test_websearch.py` / `tests/test_player_controls.py` |
-| 视图打开变慢 | 先看 `app/api.py::_db_signature`（缓存是否真命中）→ `blacklist` 是否每次开连接 → `library_tree._is_tech_token` 是否现拼正则 → 封面是否逐张 `resolve_cover` |
+| 加/改网页搜索或播放指令 | `rust/crates/magic-app/src/*_api.rs`（搜索解析 → 合并 → 来源标记 → `open_url` 白名单）或 `rust/crates/magic-native`（PotPlayer 按键 / 内嵌播放），配静态契约用例 |
+| 视图打开变慢 | 先看 Rust 侧缓存数据指纹是否命中 → blacklist 是否每次开连接 → 封面是否逐张转换；前端封面走 `web-react/src/utils/covers.ts` 进程内 Map 缓存 + 分批 `cover_data_uris` |

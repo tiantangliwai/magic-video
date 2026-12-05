@@ -13,9 +13,6 @@ use magic_core::util::{py_int, py_splitlines};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[cfg(feature = "python")]
-pub mod python;
-
 const MAX_FILES_PER_ITEM: usize = 8;
 const LOOSE_MAX_HITS: usize = 400;
 

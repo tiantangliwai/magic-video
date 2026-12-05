@@ -32,7 +32,8 @@ class BunCommandTests(unittest.TestCase):
             "async function packageApp(",
             '"package": packageApp,',
             "MAGIC_VIDEO_RES_DIR",
-            "dev.py",
+            # 纯 Rust + React：旧的 dev.py 已删，dev 用隔离空库，Rust 自己 init_db。
+            "Rust 会自动 init_db",
             "build_dist.py",
             "run_changed_tests.py",
             "--debug",
@@ -42,12 +43,15 @@ class BunCommandTests(unittest.TestCase):
         ):
             self.assertIn(token, text, f"tasks.mjs 缺少契约：{token}")
 
-    def test_dev_uses_debug_build_and_safe_copy(self):
+    def test_dev_uses_debug_build_and_isolated_db(self):
         text = (ROOT / "scripts" / "tasks.mjs").read_text(encoding="utf-8")
         self.assertIn("const EXE_DEBUG", text)
         self.assertIn('path.join(ROOT, "data", "dev")', text)
         self.assertIn(r'REAL_DATA = "D:\\magicvideo"', text)
         self.assertIn('--real', text)
+        # dev 不再复制真实库，改用 data/dev 隔离空库（Rust 自动 init_db）。
+        self.assertIn("Rust 会自动 init_db", text)
+        self.assertNotIn("dev.py", text)
 
     def test_rust_debug_flag_enables_devtools(self):
         main = (ROOT / "rust" / "crates" / "magic-app" / "src" / "main.rs").read_text(encoding="utf-8")

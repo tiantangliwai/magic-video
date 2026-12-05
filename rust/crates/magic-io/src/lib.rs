@@ -5,9 +5,6 @@
 
 use serde_json::{json, Map, Value};
 
-#[cfg(feature = "python")]
-pub mod python;
-
 const MAL_STATUS: &[(&str, &str)] = &[
     ("watching", "在看"), ("completed", "看完"), ("on-hold", "搁置"),
     ("dropped", "抛弃"), ("plan to watch", "想看"),

@@ -9,15 +9,26 @@ import re
 import unittest
 from pathlib import Path
 
-from app import __version__
 from .frontend_source import frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _read_version() -> str:
+    """版本真源 = rust/Cargo.toml 的 [workspace.package] version。"""
+    text = (ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"', text, re.M | re.S)
+    assert m, "rust/Cargo.toml 找不到 workspace version"
+    return m.group(1)
+
+
+__version__ = _read_version()
+
 REQUIRED_DOCS = (
     "README.md", "AGENTS.md", "CHANGELOG.md",
     "docs/FEATURES.md", "docs/OPTIMIZATION.md", "docs/TESTING.md", "docs/OBSIDIAN.md",
     "docs/IMPLEMENTATION_NOTES.md", "docs/ROADMAP_0.1.6.md",
-    "app/obsidian.py", "run_tests.py", "requirements.txt", ".gitignore",
+    "run_tests.py", "requirements.txt", ".gitignore",
 )
 
 
@@ -42,7 +53,7 @@ class VersionConsistencyTests(unittest.TestCase):
         text = (ROOT / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("/data/", text)
         self.assertNotIn("\ndata/\n", "\n" + text + "\n")
-        self.assertTrue((ROOT / "app/data/aliases_builtin.json").exists())
+        self.assertTrue((ROOT / "assets/data/aliases_builtin.json").exists())
 
     def test_requirements_are_parseable(self):
         lines = [l.strip() for l in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
@@ -57,15 +68,16 @@ class VersionConsistencyTests(unittest.TestCase):
         self.assertIn("pywebviewready", js)
 
     def test_frontend_is_not_served_from_stale_cache(self):
-        """升级安装后必须加载新版前端：缓存串跟随版本，且窗口不保留持久缓存。"""
+        """升级安装后必须加载新版前端：Vite 构建产物带内容哈希文件名。"""
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         self.assertRegex(html, r"/assets/main-[\w-]+\.js")
-        main = (ROOT / "app/main.py").read_text(encoding="utf-8")
-        self.assertIn("private_mode=True", main)
+        # Rust 本地服务对非 200 静态资源返回 no-store，避免 404 被永久缓存
+        local_http = (ROOT / "rust/crates/magic-app/src/local_http.rs").read_text(encoding="utf-8")
+        self.assertIn("no-store", local_http)
 
     def test_no_legacy_scheduled_queue_references(self):
         """中文名补全已改为导入时同步匹配，不应残留定时任务相关代码。"""
-        for relative in ("app/api.py", "app/main.py", "app/importer.py", "web-react/src/App.tsx", "cli.py"):
+        for relative in ("web-react/src/App.tsx", "rust/crates/magic-app/src/api.rs"):
             text = (ROOT / relative).read_text(encoding="utf-8")
             self.assertNotIn("metadata_queue", text, relative)
             self.assertNotIn("pending_titles", text, relative)
@@ -77,11 +89,9 @@ class VersionConsistencyTests(unittest.TestCase):
         self.assertIn("Obsidian", readme)
         self.assertIn("docs/OBSIDIAN.md", readme)
         self.assertIn("Obsidian", agents)
-        cfg = (ROOT / "app/config.py").read_text(encoding="utf-8")
+        cfg = (ROOT / "rust/crates/magic-app/src/config.rs").read_text(encoding="utf-8")
         for key in ("obsidian_vault", "obsidian_folder", "obsidian_auto_sync"):
             self.assertIn(key, cfg)
-        cli = (ROOT / "cli.py").read_text(encoding="utf-8")
-        self.assertIn('"obsidian"', cli)
         js = frontend_js()
         self.assertIn("call('obsidian_sync')", js)
 
