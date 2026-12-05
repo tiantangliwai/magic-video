@@ -116,7 +116,13 @@ fn main() -> wry::Result<()> {
     let portable = exe_dir.join("portable.txt").exists();
     // 资源根覆盖：源码版验证时 exe 在 target/debug 下，需要指向项目根；打包版不设则用 exe 目录。
     let res_override = std::env::var("MAGIC_VIDEO_RES_DIR").unwrap_or_default();
-    let resource_dir = if res_override.is_empty() { exe_dir.clone() } else { PathBuf::from(res_override) };
+    let resource_dir = if !res_override.is_empty() {
+        PathBuf::from(res_override)
+    } else {
+        // 打包版：exe 旁边就是 web/；源码版手动双击 target/{debug,release}/magic-video.exe
+        // 时 exe 旁边没有 web/，需向上找含 web/index.html 的项目根，否则页面 404。
+        find_resource_root(&exe_dir).unwrap_or_else(|| exe_dir.clone())
+    };
     let mut layout = Layout::resolve(true, &exe_dir, &data_override, portable);
     layout.resource_dir = resource_dir;
     let layout = Arc::new(layout);
@@ -269,6 +275,19 @@ fn main() -> wry::Result<()> {
             _ => {}
         }
     });
+}
+
+/// 从 exe 所在目录向上查找含 web/index.html 的资源根（源码版手动双击 exe 的兜底）。
+/// 纯函数：只做路径判断，不碰系统状态，便于单测逐路径断言。
+fn find_resource_root(start: &Path) -> Option<PathBuf> {
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        if dir.join("web").join("index.html").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        cur = dir.parent();
+    }
+    None
 }
 
 /// 自定义协议：把 mv://localhost/<path> 映射到 web/ 目录，防目录穿越。
@@ -445,9 +464,12 @@ fn run_selftest() -> wry::Result<()> {
     let res_override = std::env::var("MAGIC_VIDEO_RES_DIR").unwrap_or_default();
     let portable = exe_dir.join("portable.txt").exists();
     let mut layout = Layout::resolve(true, &exe_dir, &data_override, portable);
-    if !res_override.is_empty() {
-        layout.resource_dir = PathBuf::from(res_override);
-    }
+    // 与 GUI 启动同一套资源根解析：显式覆盖 > exe 旁 web/ > 向上找项目根。
+    layout.resource_dir = if !res_override.is_empty() {
+        PathBuf::from(res_override)
+    } else {
+        find_resource_root(&exe_dir).unwrap_or_else(|| exe_dir.clone())
+    };
     // 打包产物的 data/ 是空目录，自检必须自己建库，否则 database 检查恒为 false。
     let _ = magic_db::init_db(&layout.db_path().to_string_lossy(), &config::defaults());
     let checks = serde_json::json!({
@@ -638,5 +660,31 @@ mod tests {
             .unwrap();
         let resp = serve_cover(Path::new("."), Path::new("."), req);
         assert_eq!(resp.status().as_u16(), 404);
+    }
+
+    #[test]
+    fn find_resource_root_walks_up_to_project_root() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("magic-res-root-{stamp}"));
+        let exe_dir = root.join("target").join("release");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        // 只有项目根的 web/index.html 存在，exe 旁边没有
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web").join("index.html"), b"ok").unwrap();
+        assert_eq!(find_resource_root(&exe_dir), Some(root.clone()));
+        // exe 旁已有 web/index.html 时优先用自身（打包版场景）
+        std::fs::create_dir_all(exe_dir.join("web")).unwrap();
+        std::fs::write(exe_dir.join("web").join("index.html"), b"packed").unwrap();
+        assert_eq!(find_resource_root(&exe_dir), Some(exe_dir.clone()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn find_resource_root_returns_none_when_no_web_anywhere() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("magic-no-web-{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(find_resource_root(&root), None);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

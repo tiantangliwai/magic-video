@@ -1,10 +1,31 @@
-# WebView2 白屏崩溃分析报告（2026-12-05）
+# WebView2 白屏分析报告（2026-12-05）
 
-## 结论先行
+## 结论先行（2026-12-05 12:16 更新：真正根因已定位并修复）
 
-本机 WebView2 Runtime **158.0.4370.61** 的 browser 进程在 `msedge.dll` 内崩溃，
+**真正根因:源码版 exe 手动双击时资源路径解析错误 → 页面 404,不是 WebView2 Runtime 崩溃。**
+
+用户手动双击 `target/release/magic-video.exe` 后看到 **`404 Not Found: index.html`** 文字——
+这证明 WebView2 **正常渲染了页面**,根本没崩。404 来自 `local_http.rs` 的静态服务:
+- `Layout::web_dir() = resource_dir/web`
+- 无 `MAGIC_VIDEO_RES_DIR` 环境变量时 `resource_dir = exe_dir = target/release/`
+- `target/release/web/` 不存在 → `index.html` 404 → 白屏
+
+之前我从工具链启动 exe 时设了 `MAGIC_VIDEO_RES_DIR=项目根`、并注入了沙箱 DLL / 裁剪了环境变量,
+看到的 `msedge.dll` 崩溃是**验证环境的假象**,不是用户手动启动的真实路径。
+
+**修复**:`main.rs` 加 `find_resource_root()`,无显式覆盖时从 exe 目录向上找含 `web/index.html` 的根;
+GUI 启动与 `--selftest` 两条路径统一使用。`--selftest` 验证:`web_index=true, ok=true, resource_dir=项目根`。
+Rust 单测 2 例 + Python 回归 1 例守护,增量 31/31、Rust workspace 全绿。
+
+以下保留最初的崩溃取证过程(说明为何一度误判),供复盘。
+
+---
+
+## 初判(已被上面结论推翻):WebView2 Runtime .61 崩溃
+
+本机 WebView2 Runtime **158.0.4370.61** 的 browser 进程在 `msedge.dll` 内崩溃,
 导致只剩原生窗口白壳。崩溃在该版本自动更新后出现；先前版本（.45）时期无崩溃记录。
-**这是本机 WebView2 Runtime 环境问题，不是 Magic Video 应用代码、不是正库、不是前端（React/旧 app.js）问题。**
+**这段结论仅对「从工具链启动」的场景成立;用户真实手动启动是 404 路径问题。**
 
 ## 一、报错信息（硬证据）
 

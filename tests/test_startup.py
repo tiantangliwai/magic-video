@@ -182,6 +182,18 @@ class StartScriptTests(unittest.TestCase):
         self.assertEqual(data, Path(r"C:\Users\X\AppData\Roaming\Magic Video"))
         self.assertEqual(src, ROOT)
 
+    def test_source_exe_walks_up_to_web_root(self):
+        """回归：手动双击 target/{debug,release}/magic-video.exe 时资源根必须向上找到项目根，
+        否则 web/index.html 404、页面白屏（2026-12-05 实例）。GUI 与 selftest 两条路径都要用。"""
+        main_rs = (ROOT / "rust" / "crates" / "magic-app" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn("fn find_resource_root", main_rs)
+        self.assertIn('dir.join("web").join("index.html").is_file()', main_rs)
+        # GUI 启动与 selftest 都必须调用向上查找（不能只修一处）
+        calls = main_rs.count("find_resource_root(&exe_dir)")
+        self.assertGreaterEqual(calls, 2, "GUI 与 selftest 都应调用 find_resource_root")
+        # assets 中必须真实存在 web/index.html（路径拼对也得有文件）
+        self.assertTrue((ROOT / "web" / "index.html").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
