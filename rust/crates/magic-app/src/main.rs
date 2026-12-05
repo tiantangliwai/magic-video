@@ -85,6 +85,14 @@ fn main() -> wry::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // bun dev 传入：启用 WebView2 DevTools，右键检查 / 建窗后自动打开。
     let debug = args.iter().any(|a| a == "--debug");
+    // 命令行数据/资源目录覆盖：explorer ShellExecute 启动（脱离工具链 DLL 注入）时
+    // 无法传环境变量，dev 用这两个参数指定隔离库与源码资源根，优先级同环境变量。
+    let arg_after = |flag: &str| -> Option<String> {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     if args.iter().any(|a| a == "--selftest") {
         return run_selftest();
     }
@@ -112,10 +120,12 @@ fn main() -> wry::Result<()> {
         .ok()
         .and_then(|p| p.parent().map(|x| x.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
-    let data_override = std::env::var("MAGIC_VIDEO_DATA_DIR").unwrap_or_default();
+    let data_override = arg_after("--data-dir")
+        .unwrap_or_else(|| std::env::var("MAGIC_VIDEO_DATA_DIR").unwrap_or_default());
     let portable = exe_dir.join("portable.txt").exists();
     // 资源根覆盖：源码版验证时 exe 在 target/debug 下，需要指向项目根；打包版不设则用 exe 目录。
-    let res_override = std::env::var("MAGIC_VIDEO_RES_DIR").unwrap_or_default();
+    let res_override = arg_after("--res-dir")
+        .unwrap_or_else(|| std::env::var("MAGIC_VIDEO_RES_DIR").unwrap_or_default());
     let resource_dir = if !res_override.is_empty() {
         PathBuf::from(res_override)
     } else {

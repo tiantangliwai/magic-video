@@ -53,6 +53,19 @@ class BunCommandTests(unittest.TestCase):
         self.assertIn("Rust 会自动 init_db", text)
         self.assertNotIn("dev.py", text)
 
+    def test_dev_launches_via_explorer_to_avoid_white_screen(self):
+        # 工具链直接 spawn 的进程被注入 tsbx.dll，WebView2 初始化卡住 → 白屏（截图实证）。
+        # dev 默认走 explorer ShellExecute，与用户双击行为一致；--direct 保留阻塞式。
+        text = (ROOT / "scripts" / "tasks.mjs").read_text(encoding="utf-8")
+        self.assertIn("explorer.exe", text)
+        self.assertIn("ShellExecute", text)
+        self.assertIn('flags.has("--direct")', text)
+        self.assertIn('"--data-dir"', text)
+        self.assertIn('"--res-dir"', text)
+        main = (ROOT / "rust" / "crates" / "magic-app" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn('arg_after("--data-dir")', main)
+        self.assertIn('arg_after("--res-dir")', main)
+
     def test_rust_debug_flag_enables_devtools(self):
         main = (ROOT / "rust" / "crates" / "magic-app" / "src" / "main.rs").read_text(encoding="utf-8")
         self.assertIn('a == "--debug"', main)

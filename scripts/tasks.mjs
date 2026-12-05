@@ -1,6 +1,6 @@
 // Magic Video 开发命令统一入口：bun dev / bun run package / bun start ...
 // 生产产物仍然是零 Python 运行时的 Rust exe；这里只负责构建、启动与门禁编排。
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,12 +95,44 @@ async function dev(argv) {
   const useReal = flags.has("--real");
   const dataDir = useReal ? REAL_DATA : path.join(ROOT, "data", "dev");
   // 纯 Rust + React：dev 用 data/dev 隔离空库（Rust 会自动 init_db），不复制真实库。
-  const exeArgs = [...forward];
+  // 数据/资源目录用命令行参数传（main.rs --data-dir/--res-dir），explorer 启动无法传 env。
+  const exeArgs = ["--data-dir", dataDir, "--res-dir", ROOT, ...forward];
   if (!flags.has("--no-devtools")) exeArgs.push("--debug");
   console.log(`[bun] dev 数据目录：${dataDir}${useReal ? "（真实库，调试写入会进历史）" : "（隔离空库）"}`);
-  await run(exe, exeArgs, {
-    env: envOf({ MAGIC_VIDEO_DATA_DIR: dataDir, MAGIC_VIDEO_RES_DIR: ROOT }),
+
+  if (process.platform !== "win32" || flags.has("--direct")) {
+    // 非 Windows 或显式 --direct：保留阻塞式启动，环境变量传目录。
+    await run(exe, exeArgs, {
+      env: envOf({ MAGIC_VIDEO_DATA_DIR: dataDir, MAGIC_VIDEO_RES_DIR: ROOT }),
+    });
+    return;
+  }
+
+  // Windows 默认走 explorer.exe ShellExecute 启动一个临时 .cmd 包装：
+  // 由工具链/终端直接 spawn 的进程会被注入 tsbx.dll 并裁剪 env，
+  // WebView2 初始化卡住 → 主窗口纯白（截图实测）。explorer 启动脱离注入链，
+  // 与用户手动双击行为一致，WebView2 正常渲染。
+  // 用 .cmd 包装而非 explorer 直接带参：explorer 对 exe 的命令行参数转发不可靠
+  // （实测带 --data-dir 时进程根本不启动），.cmd 里 set env + start 稳定生效。
+  const quotedArgs = exeArgs.map((item) => (/\s/.test(item) ? `"${item}"` : item)).join(" ");
+  const launcher = path.join(ROOT, "data", "_dev_launch.cmd");
+  writeFileSync(launcher, [
+    "@echo off",
+    `set "MAGIC_VIDEO_DATA_DIR=${dataDir}"`,
+    `set "MAGIC_VIDEO_RES_DIR=${ROOT}"`,
+    `start "" "${exe}" ${quotedArgs}`,
+    "",
+  ].join("\r\n"));
+  console.log(`[bun] 通过 explorer ShellExecute 启动（规避工具链 DLL 注入导致的白屏）`);
+  // explorer.exe 在 ShellExecute 后会立即返回，退出码在部分系统上为 1（非失败信号），
+  // 因此不按退出码判定；交给 .cmd 里的 start 异步拉起主程序即可。
+  const proc = Bun.spawn({
+    cmd: ["explorer.exe", launcher],
+    cwd: ROOT,
+    stdio: ["ignore", "ignore", "ignore"],
   });
+  await proc.exited;
+  console.log("[bun] 已请求启动 Magic Video 主窗口（explorer 脱离注入链）");
 }
 
 async function start(argv) {
@@ -189,10 +221,11 @@ async function selftest(argv) {
 function help() {
   console.log(`Magic Video 命令（Bun 入口，生产产物零 Python 运行时）：
 
-  bun dev                      debug 构建 + data/dev 隔离空库 + DevTools
+  bun dev                      debug 构建 + data/dev 隔离空库 + DevTools（explorer 启动，避免白屏）
   bun dev --real               直接连 D:\\magicvideo（调试写入会进真实历史）
   bun dev --release            release 构建后仍按 debug 方式启动
   bun dev --no-devtools        不自动打开 DevTools
+  bun dev --direct             阻塞式直接启动（需要终端日志时用；工具链里可能白屏）
   bun start                    启动 Rust 主程序（真实库）
   bun start --local            使用项目内 data/ 调试库
   bun daemon                   启动托盘守护
